@@ -1040,7 +1040,12 @@ export class DbService {
     throw new Error('项目 Agent 不存在: ' + agentId);
   }
 
-  // 获取项目可用的所有 Agent（从项目 workspace/agents/ 目录读取 = 已启用的）
+  // 获取项目可用的所有 Agent = 已启用成员（Bug #23 修复）
+  // 数据源与设置页「已启用」完全一致：enabledAgentIds 过滤全局池 + projectAgents（私有）。
+  // 之前直接读 workspace/agents/ 目录所有文件 —— 孤儿副本（全局池已删）也会被
+  // 计入「团队成员」，导致对话页显示 6 而设置页只有 4。
+  // 项目目录文件仍作为详情来源：启用过的全局 agent 副本可能带项目定制化描述
+  // （updateProjectAgentFile 写入），优先用文件版本。
   static async getProjectAgents(projectId: string) {
     const project = await this.getProject(projectId);
     if (!project) return [];
@@ -1048,13 +1053,38 @@ export class DbService {
     const fileAgents = project.workspace
       ? await this.loadAgentsFromProjectDir(project.workspace)
       : [];
+    const fileById = new Map(fileAgents.map((a: any) => [String(a.id), a]));
 
     const privateAgents = project?.projectAgents || [];
-    // 去重：私有 Agent（isPrivate=true 或 ID 以 PA_ 开头）以 db.json 为准，
-    // 避免与 loadAgentsFromProjectDir 读到的同名文件重复
+
+    // 全局池成员：enabledAgentIds ∩ 全局池（孤儿不在全局池，自然被排除）
+    const globalPool = await this.loadAgentsFromFiles();
+    const poolById = new Map(globalPool.map((a: any) => [String(a.id), a]));
+    const enabledIds = project.enabledAgentIds || [];
+    const enabledGlobal = enabledIds
+      .map((id: string) => poolById.get(String(id)))
+      .filter(Boolean)
+      // 目录里有副本时用项目目录版本（含定制化描述）
+      .map((a: any) => fileById.get(String(a.id)) || a);
+
+    // 私有 Agent：projectAgents 为准，目录文件可能带更新的定制化描述
     const privateIds = new Set(privateAgents.map((a: any) => String(a.id)));
-    const uniqueFileAgents = fileAgents.filter((a: any) => !privateIds.has(String(a.id)));
-    return [...uniqueFileAgents, ...privateAgents];
+    const enabledPrivate = privateAgents.map((a: any) => fileById.get(String(a.id)) || a);
+
+    // 兜底：enabledAgentIds 里指向私有 Agent 的 ID（历史数据可能混入）归入私有
+    const enabledPrivateIds = enabledIds.filter((id: string) => privateIds.has(String(id)));
+    const extra = enabledPrivateIds.length > 0
+      ? enabledPrivateIds.filter((id: string) => !enabledGlobal.some((a: any) => String(a.id) === String(id)))
+      : [];
+
+    const seen = new Set<string>();
+    return [...enabledGlobal, ...enabledPrivate, ...extra.map((id: string) => privateAgents.find((a: any) => String(a.id) === String(id))).filter(Boolean)]
+      .filter((a: any) => {
+        const key = String(a.id);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
   }
 
   // --- Skill 管理 ---

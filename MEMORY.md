@@ -318,6 +318,21 @@
       （3 全局 + 1 私有），且设置页成员全部在对话页可见
     - **教训**：项目「启用状态」存了两个真相源（文件目录 + db 字段），
       任何新建/导入/恢复路径都必须两边对齐 —— 只写一边必然两页显示脱节
+23. ✅ 对话页「团队成员」计数含孤儿副本（6 而非 4）→ 已修复（2026-11-16）
+    - **现象**：#22 修复后导入 D:\workspace\test，设置页已启用 4，
+      但对话页「团队成员」仍显示 6（多了 2 个孤儿副本 test/testa）
+    - **根因**：`getProjectAgents()`（对话页数据源 `GET /projects/:id/agents`）
+      直接读 workspace/agents/ 目录全部文件，不校验 enabledAgentIds ——
+      目录里的孤儿副本（全局池已删）也被计入「团队成员」
+    - **修复**：`getProjectAgents()` 改为与设置页完全一致的数据源：
+      enabledAgentIds ∩ 全局池 + projectAgents（私有）；
+      项目目录文件仅作为详情来源（优先用带项目定制化描述的文件版本）。
+      与 chats.ts 的 LLM 路由 `allProjectAgents` 构建逻辑（同语义）对齐
+    - **验证**：`backend/scripts/test-bug23-chat-members.mjs` 全过 +
+      发布包独立实例（3101）复现用户流程：导入 → 对话页 4 = 设置页 4；
+      toggle 启用 UX → 两页同步 5，再停用 → 回 4
+    - **教训**：同一个「项目成员」概念的所有读端点（UI 列表 / 概览 / LLM 路由）
+      必须共享同一套数据源语义 —— 各自实现一遍必然漂移出 6 vs 4 这种计数差
 
 ## Agent 角色
 - `architect_agent.md` - 系统架构师
