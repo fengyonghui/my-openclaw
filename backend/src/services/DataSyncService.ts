@@ -96,14 +96,23 @@ export class DataSyncService {
 
     // 添加缺失的项目（去重：只添加不存在的项目）
     if (missing.length > 0) {
-      missing.forEach(ws => {
+      for (const ws of missing) {
         // 双重检查：确保项目不存在
         const exists = db.projects.some((p: any) => String(p.id) === String(ws.id));
         if (!exists) {
+          // workspace/agents/ 里已有的全局池 agent 视为已启用（Bug #22），
+          // 孤儿副本不回填；私有 Agent 文件回填到 projectAgents
+          const enabledAgentIds = ws.workspace
+            ? await DbService.scanProjectAgentFiles(ws.workspace)
+            : [];
+          const projectAgents = ws.workspace
+            ? await DbService.scanProjectPrivateAgentFiles(ws.workspace)
+            : [];
           db.projects.push({
             ...ws,
             defaultModel: db.availableModels?.[0]?.id || '',
-            enabledAgentIds: [],
+            enabledAgentIds,
+            projectAgents,
             enabledSkillIds: [
               'builtin-file-io',
               'builtin-shell-cmd',
@@ -111,9 +120,9 @@ export class DataSyncService {
             ],
             createdAt: new Date().toISOString()
           });
-          console.log('  📁 恢复项目:', ws.id);
+          console.log(`  📁 恢复项目: ${ws.id}（成员 ${enabledAgentIds.length + projectAgents.length} 个）`);
         }
-      });
+      }
       await DbService.save();
     } else {
       console.log('  ✅ 项目列表完整');

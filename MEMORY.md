@@ -301,7 +301,23 @@
       toggle 全局池成员 200 且文件正确复制到项目目录；孤儿 ID 直调 API 报明确错误
     - **教训**：「列表数据源」与「操作查找源」必须一致，同一资源的读端点和写端点
       不能一个读 A 目录一个查 B 目录 —— 否则列表里出现的东西点下去必炸
-
+22. ✅ 导入项目后两页成员脱节（对话页 6 / 设置页 0 启用）→ 已修复（2026-11-16）
+    - **现象**：发布包新实例导入 D:\workspace\test 后，对话页「团队成员」显示 6，
+      设置页「已启用成员」一个都没有
+    - **根因**：两页数据源不同 —— 对话页 `GET /projects/:id/agents` 读
+      workspace/agents/ 文件目录（6 个文件全显示）；设置页用
+      `enabledAgentIds` 过滤全局池（导入时硬编码 `[]`）→ 0。
+      `importProject` / `createProject` / DataSyncService 恢复项目
+      三处都硬编码 `enabledAgentIds: []`，不扫描 workspace 已有的 agent 文件
+    - **修复**：新增 `DbService.scanProjectAgentFiles(workspace)`（目录∩全局池的
+      agent ID 回填 enabledAgentIds，孤儿不回填）+
+      `scanProjectPrivateAgentFiles(workspace)`（私有 PA_* 回填 projectAgents）；
+      importProject 与 DataSyncService 恢复路径都调用
+    - **验证**：`backend/scripts/test-bug22-import-agents.mjs` 5 项全过 +
+      发布包独立实例（3101）完整复现用户流程：导入 → 对话页 6 / 设置页 4 启用
+      （3 全局 + 1 私有），且设置页成员全部在对话页可见
+    - **教训**：项目「启用状态」存了两个真相源（文件目录 + db 字段），
+      任何新建/导入/恢复路径都必须两边对齐 —— 只写一边必然两页显示脱节
 
 ## Agent 角色
 - `architect_agent.md` - 系统架构师

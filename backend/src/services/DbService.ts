@@ -538,8 +538,10 @@ export class DbService {
       ignorePatterns: ['node_modules', '.git', 'dist', '.DS_Store', 'package-lock.json'],
       enabledSkillIds: DEFAULT_ENABLED_SKILL_IDS,
       projectSkills: [],
-      enabledAgentIds: [],
-      projectAgents: [],
+      // workspace/agents/ 里已有的全局池 agent 视为已启用（Bug #22），
+      // 孤儿副本不回填；私有 Agent 文件回填到 projectAgents
+      enabledAgentIds: await this.scanProjectAgentFiles(workspace),
+      projectAgents: await this.scanProjectPrivateAgentFiles(workspace),
       coordinatorAgentId: null,
       createdAt: new Date().toISOString()
     };
@@ -856,6 +858,39 @@ export class DbService {
   private static getPrivateAgentFilePath(workspace: string, agent: any): string {
     const name = this.slugify(agent.name || agent.id);
     return path.join(this.getProjectAgentsDir(workspace), `PA_${name}.json`);
+  }
+
+  /**
+   * 扫描项目 workspace/agents/ 目录，返回「在全局池存在」的 agent ID 列表。
+   * 用于 importProject / createProject / DataSyncService 恢复项目时回填
+   * enabledAgentIds —— 否则项目目录里已有的 agent 文件（前环境启用过的）
+   * 只在对话页可见（读文件），设置页的「已启用成员」为空（读 enabledAgentIds），
+   * 两页显示脱节（Bug #22）。
+   * 私有 Agent（PA_ 前缀 / isPrivate）不回填 —— 它们由 scanProjectPrivateAgentFiles
+   * 单独回填到 projectAgents。
+   * 全局池里已删除的孤儿副本不回填 —— 与 Bug #21 的「孤儿不可见」原则一致。
+   */
+  static async scanProjectAgentFiles(workspace: string): Promise<string[]> {
+    const fileAgents = await this.loadAgentsFromProjectDir(workspace);
+    if (fileAgents.length === 0) return [];
+    const globalAgents = await this.loadAgentsFromFiles();
+    const globalIds = new Set(globalAgents.map(a => String(a.id)));
+    return fileAgents
+      .filter(a => !a.isPrivate && !String(a.id).startsWith('PA_'))
+      .map(a => String(a.id))
+      .filter(id => globalIds.has(id));
+  }
+
+  /**
+   * 扫描项目 workspace/agents/ 目录，返回私有 Agent（PA_* 前缀 / isPrivate）列表，
+   * 导入项目时回填 projectAgents（Bug #22 同源：私有 Agent 文件在但 db 字段为空，
+   * 对话页可见、设置页缺失）。
+   */
+  static async scanProjectPrivateAgentFiles(workspace: string): Promise<any[]> {
+    const fileAgents = await this.loadAgentsFromProjectDir(workspace);
+    return fileAgents
+      .filter(a => a.isPrivate || String(a.id).startsWith('PA_'))
+      .map(a => ({ ...a, isPrivate: true }));
   }
 
   static async addProjectPrivateAgent(projectId: string, agent: any) {
