@@ -1,6 +1,6 @@
 # My-OpenClaw 项目记忆
 
-> 最后更新：2026-10-30
+> 最后更新：2026-11-16
 
 ## 项目概述
 
@@ -287,6 +287,21 @@
       （建项目→toggle→立即查 /agents 返回该成员）
     - **教训**：App 级 context 的刷新信号必须贯通所有数据缓存层，
       否则「设置页保存了但对话页看不到」这类陈旧缓存 bug 会反复出现
+21. ✅ 切换成员 500「全局 Agent 不存在」（agents/global 数据源错配）→ 已修复（2026-11-16）
+    - **现象**：发布包实例 toggle 成员报 `全局 Agent 不存在: <时间戳id>`
+    - **根因**：`GET /projects/:id/agents/global` 调 `DbService.getAgents(id)`，
+      带 projectId 时**优先读项目 workspace/agents/ 目录** —— 项目目录里
+      6 月残留的孤儿 agent 副本（全局池已删的旧 agent）被当作「可启用全局成员」
+      返回给 UI；用户 toggle 它 → `toggleProjectAgent` → `findGlobalAgentFile`
+      只扫 `backend/agents/` 全局池 → 找不到 → 500
+      （该路由 8 月被误传 id，原始设计就是 `getAgents()` 纯全局池）
+    - **修复**：路由改回 `DbService.getAgents()`（读全局池 backend/agents/），
+      孤儿不再出现在「可启用成员」列表，无法被 toggle
+    - **验证**：发布包独立实例（3101 端口）—— agents/global 只返回全局池 4 个；
+      toggle 全局池成员 200 且文件正确复制到项目目录；孤儿 ID 直调 API 报明确错误
+    - **教训**：「列表数据源」与「操作查找源」必须一致，同一资源的读端点和写端点
+      不能一个读 A 目录一个查 B 目录 —— 否则列表里出现的东西点下去必炸
+
 
 ## Agent 角色
 - `architect_agent.md` - 系统架构师

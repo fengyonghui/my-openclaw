@@ -99,9 +99,11 @@ export async function ProjectRoutes(fastify: FastifyInstance) {
     return await DbService.getProjectAgents(id);
   });
 
-  // 获取所有全局 Agent
-  fastify.get('/:id/agents/global', async (request) => {
-    const { id } = request.params as { id: string }; return await DbService.getAgents(id);
+  // 获取所有全局 Agent（读全局池 backend/agents/，不掺项目目录里的 agent 副本 ——
+  // 否则项目目录里的孤儿副本会出现在「可启用成员」列表里，toggle 时 findGlobalAgentFile
+  // 在全局池找不到对应文件而 500，见 Bug #21）
+  fastify.get('/:id/agents/global', async () => {
+    return await DbService.getAgents();
   });
 
   // 开启/关闭项目 Agent
