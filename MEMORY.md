@@ -333,6 +333,27 @@
       toggle 启用 UX → 两页同步 5，再停用 → 回 4
     - **教训**：同一个「项目成员」概念的所有读端点（UI 列表 / 概览 / LLM 路由）
       必须共享同一套数据源语义 —— 各自实现一遍必然漂移出 6 vs 4 这种计数差
+24. ✅ LLM「停止响应」无任何提示（代理错误包装被当成功）→ 已修复（2026-11-19）
+    - **现象**：对话发出后 17 秒结束，SSE 正常 [DONE] 但一个字都没有，
+      后端日志 `[DEBUG] Response content:` 后为空，无任何报错
+    - **根因**：glue proxy 把上游错误（402 额度耗尽 / 503 auth_unavailable / 429）
+      包成 **HTTP 200 + 错误 JSON（无 choices）**。chats.ts 只检查 `res.ok`，
+      200 就当成功解析 → `choices?.[0]` undefined → `message {}` →
+      `fullAssistantContent=''` 但 `success=true` → 落库/SSE 的
+      `if (fullAssistantContent)` 不触发 → 静默 [DONE]（用户视角「停止响应」）
+    - **修复**（`chats.ts` 两处）：
+      1. 解析后校验 `choice` 存在，否则 throw「模型通道返回错误（无 choices）」
+         进入现有模型切换重试链（failover 到可用模型，如 MiniMax 挂 → qwen 接管）
+      2. 所有模型循环结束仍无内容时，SSE 写可见错误提示
+         （⚠️ 模型未返回内容 + 可能原因），不再静默；空 assistant 不落库（保留历史截断修复约束）
+    - **验证**：`test-bug24-empty-response.mjs`（mock 代理 3 场景：402 包装/503 包装/
+      正常对照）全过 + 发布包独立实例（3101）端到端：破代理模型 → SSE 返回
+      「❌ 彻底失败: 所有模型均不可用。最后错误: 模型通道返回错误（无 choices）: 额度耗尽」
+    - **教训**：「HTTP 200」≠「业务成功」——OpenAI 兼容代理常把上游错误包成 200，
+      必须校验响应体结构（choices 存在、content/tool_calls 至少一项非空），
+      否则错误被静默吞掉，表现为最难排查的「无响应」
+    - **当时触发背景**：MiniMax-M3 的 auth 池额度耗尽（Token Plan 上限），
+      qwen3.5-plus 通道实测正常 —— 短期绕过：会话默认模型换非 MiniMax 通道
 
 ## Agent 角色
 - `architect_agent.md` - 系统架构师

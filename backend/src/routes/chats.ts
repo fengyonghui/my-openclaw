@@ -212,6 +212,19 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
             const message = choice?.message || {};
             const toolCalls = extractToolCalls(choice);
 
+            // 🛡️ 代理错误包装检测（Bug #24）：glue proxy 把上游错误（402 额度耗尽 /
+            // 503 auth_unavailable / 429 限流）包成 HTTP 200 + 错误 JSON（无 choices）。
+            // 之前 res.ok=true 就当成功解析 → choice undefined → message {} →
+            // fullAssistantContent='' → success=true 但什么都不写 → SSE 空响应静默结束。
+            // 必须识别这种形态并 throw，走模型切换重试链（failover 到可用模型）。
+            if (!choice) {
+              const errInfo = data?.error || {};
+              const providerMsg = typeof errInfo.message === 'string'
+                ? errInfo.message.slice(0, 200)
+                : JSON.stringify(data).slice(0, 200);
+              throw new Error(`模型通道返回错误（无 choices）: ${providerMsg}`);
+            }
+
             if (toolCalls.length > 0) {
               // 处理工具调用
               console.log(`[DEBUG] Processing ${toolCalls.length} tool call(s)`);
@@ -354,6 +367,14 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
         role: 'assistant',
         content: fullAssistantContent
       }, project?.id);
+    } else {
+      // 🛡️ 空响应兜底（Bug #24 配套）：所有模型循环结束仍无内容时，
+      // 不能静默 [DONE]（用户看到「停止响应」却不知道原因）。
+      // 场景：模型返回 reasoning_content 但 content 空 / 空字符串。
+      // 注意保持历史截断修复的约束 —— 不落库空 assistant 消息，只在 SSE 提示。
+      const emptyMsg = `\n\n⚠️ 模型未返回内容（${pickedModelCfg?.name || '未知模型'}）。` +
+        `可能原因：模型额度耗尽 / 通道限流 / 模型只输出了思考过程。请切换模型或稍后重试。`;
+      reply.raw.write(`data: ${JSON.stringify({ chunk: emptyMsg })}\n\n`);
     }
 
     reply.raw.write(`data: [DONE]\n\n`);
