@@ -354,6 +354,23 @@
       否则错误被静默吞掉，表现为最难排查的「无响应」
     - **当时触发背景**：MiniMax-M3 的 auth 池额度耗尽（Token Plan 上限），
       qwen3.5-plus 通道实测正常 —— 短期绕过：会话默认模型换非 MiniMax 通道
+25. ✅ 点「重发」删光整个对话（resend 复用含本条删除的截断）→ 已修复（2026-12-03，commit `5721095`）
+    - **现象**：ai-material-preview 项目会话 1796284959883 点重发第一条消息后，
+      对话框全部消息丢失；后端日志 `[buildHistoryMessages] input.length=0` +
+      上游 400 `chat content is empty`；落盘 chat 文件只剩 `messages: []`
+    - **根因**：`POST /:id/resend` 把 fromMessageId（用户消息 id）传给
+      `truncateMessagesDual` → `deleteMessagesFrom`，而后者语义是
+      **含本条删除**（`slice(0, idx)`，删除按钮专用）。重发第一条消息时
+      idx=0 → `slice(0,0)` 删光全部；重发中间消息时静默丢那条用户消息
+      （问题内容没了，模型只看到旧上下文 → 答非所问，与 Bug #13 同症状）
+    - **修复**：`ProjectDataService` 拆出 `deleteMessagesAfter`（保留本条，resend 专用）
+      + `truncateMessagesAfterDual`（截断后历史为空 → 返回 null 拒绝空跑 LLM）；
+      `/resend` 截断失败返回 500 保留原对话；`deleteMessagesFrom` 原语义不动（删除按钮）
+    - **验证**：`tests/unit/chat-truncate.test.ts` 4 用例 + 真实实例 E2E
+      （resend 首条 + stop → 首条消息幸存）；丢失会话已从 dev.log + git working
+      tree 恢复到项目 data/chats/
+    - **教训**：「重发」和「删除」对 fromMessageId 的语义天然相反（保留 vs 含本条删除），
+      共享同一个截断函数必炸 —— 语义不同的操作必须各自有明确命名的函数
 
 ## Agent 角色
 - `architect_agent.md` - 系统架构师
