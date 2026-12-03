@@ -16,6 +16,7 @@ import {
   writeChatDual,
   appendMessageDual,
   truncateMessagesDual,
+  truncateMessagesAfterDual,
   deleteChatDual,
   createChatDual,
   listChatsForProject,
@@ -558,10 +559,16 @@ export async function ChatRoutes(fastify: FastifyInstance) {
       return { success: false, message: '消息不存在' };
     }
 
-    // 删除该消息之后的所有消息（包括 assistant 回复）— 双写（传入 projectId 跳过全表查）
-    await truncateMessagesDual(chatId, messageId, chat.projectId);
+    // 删除该消息之后的回复（保留该用户消息本身）
+    // Bug #25: 之前误用 deleteMessagesFrom（含本条删除）——重发第一条消息
+    // 时 slice(0,0) 删光整个对话 → 空历史 → "chat content is empty"。
+    const truncated = await truncateMessagesAfterDual(chatId, messageId, chat.projectId);
+    if (!truncated) {
+      // 截断失败或截断后为空：返回错误而不是空跑 LLM（保护对话数据）
+      return reply.code(500).send({ success: false, message: '截断历史失败，已保留原对话，请刷新后重试' });
+    }
 
-    console.log(`[Resend] ChatID: ${chatId}, re-generating from messageId: ${messageId}`);
+    console.log(`[Resend] ChatID: ${chatId}, re-generating from messageId: ${messageId}, history kept: ${truncated.messages.length} messages`);
 
     // 复用 /send 的 LLM 流管道（用户消息已存在 DB 中，无需 addMessageToChat）
     await runChatLLMStream(chatId, reply);

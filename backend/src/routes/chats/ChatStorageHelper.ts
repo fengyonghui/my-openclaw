@@ -193,13 +193,49 @@ export async function appendMessageDual(chatId: string, message: any, projectId?
 }
 
 /**
- * 截断消息（resend 时删除 fromMessageId 之后所有消息）并双写
- * @param projectId 可选，提供时跳过 DbService.getChats() 全表查
+ * 截断消息（resend 时删除 fromMessageId 之后的回复，保留该消息本身）并双写
+ * 语义：fromMessageId 这条保留（用户消息），只删它之后的 assistant/tool 回复。
  *
- * 性能优化 (2026-09-12): 改写策略——chat 内容的真实来源是项目文件，
- * db.json 仅保留 metadata 冗余备份。热路径不再写 db.json，避免
- * DbService.save() 重写 130MB 引入 ~1.36s 阻塞（实测重发端点 20.6s 阻塞
- * 即由此导致）。项目文件 + db.json 的同步由后台 DataSyncService 兜底。
+ * Bug #25 (2026-12-03): 之前直接复用 deleteMessagesFrom（含本条删除），
+ * resend 第一条用户消息时 slice(0,0) 把整个对话删光 → 空历史 →
+ * 上游 400 "chat content is empty"。截断后若历史为空直接报错，不再空跑 LLM。
+ */
+export async function truncateMessagesAfterDual(chatId: string, fromMessageId: string, projectId?: string): Promise<any | null> {
+  // 优先用 projectId，避免加载整个 db.json
+  let resolvedProjectId = projectId;
+  if (!resolvedProjectId) {
+    const allChats = await DbService.getChats();
+    const chatInDb = allChats.find((c: any) => String(c.id) === String(chatId));
+    if (!chatInDb) return null;
+    resolvedProjectId = chatInDb.projectId;
+  }
+
+  if (resolvedProjectId) {
+    const workspace = await DbService.getProjectWorkspace(resolvedProjectId);
+    if (workspace) {
+      try {
+        const dataService = new ProjectDataService(workspace);
+        dataService.deleteMessagesAfter(chatId, fromMessageId);
+      } catch (err: any) {
+        console.warn(`[ChatStorageHelper] 项目文件截断失败: ${err.message}`);
+        return null;
+      }
+    }
+  }
+
+  const chat = await readChat(chatId, resolvedProjectId);
+  // 防御：截断后历史绝不能为空（fromMessageId 本身应保留）。
+  // 为空说明存储层语义又错了，宁可拒绝重发也不要让 LLM 空跑丢上下文。
+  if (chat && Array.isArray(chat.messages) && chat.messages.length === 0) {
+    console.error(`[ChatStorageHelper] resend 截断后历史为空 chatId=${chatId}，拒绝继续（fromMessageId=${fromMessageId} 未被保留）`);
+    return null;
+  }
+  return chat;
+}
+
+/**
+ * 截断消息（删除 fromMessageId 及其之后所有消息，含本条）并双写
+ * 用于「删除消息」按钮的持久化
  */
 export async function truncateMessagesDual(chatId: string, fromMessageId: string, projectId?: string): Promise<any | null> {
   // 优先用 projectId，避免加载整个 db.json

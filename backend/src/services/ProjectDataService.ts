@@ -179,7 +179,21 @@ export class ProjectDataService {
     return false;
   }
 
-  // 删除指定消息及其之后的所有消息
+  // 删除指定消息之后的所有消息（保留本条）
+  // resend 语义：重发某条用户消息 → 删它之后的回复，本条必须保留，
+  // 否则 runChatLLMStream 会拿到空历史（Bug #25：重发第一条消息时
+  // 整个对话被删光，上游报 "chat content is empty"）。
+  deleteMessagesAfter(chatId: string, fromMessageId: string): void {
+    const chat = this.getChat(chatId);
+    if (!chat) return;
+    const idx = chat.messages.findIndex((m: any) => String(m.id) === String(fromMessageId));
+    if (idx === -1) return;
+    chat.messages = chat.messages.slice(0, idx + 1);
+    this.saveChat(chat);
+  }
+
+  // 删除指定消息及其之后的所有消息（含本条）
+  // 删除按钮语义：「删除这条消息」= 这条 + 它之后的全删。
   deleteMessagesFrom(chatId: string, fromMessageId: string): void {
     const chat = this.getChat(chatId);
     if (!chat) return;
