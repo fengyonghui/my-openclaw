@@ -1,3 +1,32 @@
+## Release v0.3.35
+
+### 🔧 Fixes
+- **「重发」删光整个对话**（Bug #25）— resend 把「含本条删除」的截断函数当成「保留本条」用，
+  重发第一条消息时 `slice(0,0)` 删光全部消息；拆出 `deleteMessagesAfter` / `truncateMessagesAfterDual`
+  专用函数，截断后历史为空直接拒绝空跑 LLM
+- **代理错误被当成功 — SSE 静默空响应**（Bug #24）— OpenAI 兼容代理把上游 402/503/429 包成
+  HTTP 200 无 choices，`res.ok` 即当成功 → 一个字不出就 [DONE]；现在校验响应体结构，
+  进入模型切换重试链，全链路失败时 SSE 返回可见错误提示
+- **对话页「团队成员」计数含孤儿副本**（Bug #23）— getProjectAgents 改为启用语义，
+  与设置页、LLM 路由共享同一数据源语义
+- **导入项目后设置页成员为空**（Bug #22）— 新增 workspace agent 文件扫描回填
+  enabledAgentIds（目录∩全局池），孤儿不回填
+- **切换成员 500「全局 Agent 不存在」**（Bug #21）— agents/global 路由改回纯全局池，
+  列表数据源与操作查找源保持一致
+- **启用团队成员后新对话找不到成员** — ProjectContext 缓存在 toggle 后立即刷新
+- **会话文件跨项目错位** — 归位 + workspace 路径配置修复
+
+### 📦 Release / 打包
+- **release 包不再恢复维护者的项目列表** + 源码清除硬编码 API Key
+- **release 包补 backend/agents/** — 修复发布包实例 toggle 成员 500 报错的根因
+- **打包隐私检查强化** — 检测规则改通用模式（不写死密钥字面量，防脚本本身二次泄漏）
+- **Windows 启动脚本** — 编码乱码、%VERSION% 占位符替换、CRLF 保底
+- **版本号统一与自动同步** — 打包脚本 sed 同步三处 package.json，gitignore 补 zip 规则
+
+### 📊 Summary
+- **18** commits since v0.3.34
+- Focus: agent 成员数据源一致性（#21/#22/#23）、LLM 响应链路健壮性（#24/#25）、发布包隐私与可用性
+
 ## Release v0.3.34
 
 ### ⚡ Performance
