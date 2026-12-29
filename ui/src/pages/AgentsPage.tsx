@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { Bot, Plus, Trash2, Edit3, Save, X, ShieldCheck, UserCheck, Lock, Unlock, Search, Globe, CheckCircle2, Sparkles, Users, Settings, ChevronRight, Star } from 'lucide-react';
 import { useState, useEffect, useMemo } from 'react';
 import { Card, Button, Badge } from '../components/ui';
@@ -21,10 +22,10 @@ export function AgentsPage({ projectId, onSaved }: { projectId: string; onSaved?
   const fetchData = async () => {
     try {
       const [globalRes, projectRes, privateRes, modelsRes] = await Promise.all([
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}/agents/global`),
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}`),
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}/agents/private`),
-        fetch(`http://localhost:3001/api/v1/models`)
+        fetch(apiUrl(`/api/v1/projects/${projectId}/agents/global`)),
+        fetch(apiUrl(`/api/v1/projects/${projectId}`)),
+        fetch(apiUrl(`/api/v1/projects/${projectId}/agents/private`)),
+        fetch(apiUrl(`/api/v1/models`))
       ]);
       const pData = await projectRes.json();
       setAllGlobalAgents(await globalRes.json());
@@ -56,7 +57,7 @@ export function AgentsPage({ projectId, onSaved }: { projectId: string; onSaved?
   }, [allGlobalAgents, searchQuery]);
 
   const toggleGlobalAgent = async (agentId: string) => {
-    const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/agents/toggle`, {
+    const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/agents/toggle`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agentId })
@@ -83,7 +84,7 @@ export function AgentsPage({ projectId, onSaved }: { projectId: string; onSaved?
     }
     setSavingPrivate(true);
     try {
-      const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/agents/private`, {
+      const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/agents/private`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(privateAgentForm)
@@ -99,7 +100,7 @@ export function AgentsPage({ projectId, onSaved }: { projectId: string; onSaved?
 
   const handleDeletePrivateAgent = async (agentId: string) => {
     if (!confirm('确定要删除此项目私有成员吗？')) return;
-    const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/agents/private/${agentId}`, {
+    const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/agents/private/${agentId}`), {
       method: 'DELETE'
     });
     if (res.ok) setProjectPrivateAgents(await res.json());
@@ -109,7 +110,7 @@ export function AgentsPage({ projectId, onSaved }: { projectId: string; onSaved?
     if (!editingAgent) return;
     if (editingAgent.isProjectCopy) {
       // 编辑项目副本（修改项目目录下的 agent 文件）
-      const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/agents/${editingAgent.id}`, {
+      const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/agents/${editingAgent.id}`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: editingAgent.name, role: editingAgent.role, description: editingAgent.description })
@@ -120,7 +121,7 @@ export function AgentsPage({ projectId, onSaved }: { projectId: string; onSaved?
       }
     } else {
       // 编辑私有 agent（修改 projectAgents 数组）
-      const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/agents/private/${editingAgent.id}`, {
+      const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/agents/private/${editingAgent.id}`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(editingAgent)
@@ -139,7 +140,7 @@ export function AgentsPage({ projectId, onSaved }: { projectId: string; onSaved?
       // 因为 getAgents 优先从 workspace/agents/ 加载，
       // 而不是 backend/agents/（全局 agent 库）。
       // 私有 agent 同理：项目副本写 workspace/agents/ 才能被 getAgents 读到。
-      const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/agents/${agentId}`, {
+      const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/agents/${agentId}`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ defaultModelId: modelId })
@@ -154,7 +155,7 @@ export function AgentsPage({ projectId, onSaved }: { projectId: string; onSaved?
   // 设置主协调成员
   const handleSetCoordinator = async (agentId: string | null) => {
     try {
-      const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/coordinator`, {
+      const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/coordinator`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ coordinatorAgentId: agentId })

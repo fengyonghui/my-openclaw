@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { Settings, Shield, Cpu, Trash2, Layout, Globe, FolderOpen, ChevronRight, Search, ChevronDown, Wrench, CheckCircle2 } from 'lucide-react';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Card, Button } from '../components/ui';
@@ -29,7 +30,7 @@ export function SettingsPage({ projectId, onSaved }: { projectId: string, onSave
     console.log('[Settings] persistEditState payload:', JSON.stringify(payload));
     try {
       setIsSaving(true);
-      const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}`, {
+      const res = await fetch(apiUrl(`/api/v1/projects/${projectId}`), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -105,8 +106,8 @@ export function SettingsPage({ projectId, onSaved }: { projectId: string, onSave
       try {
         setLoading(true);
         const [pRes, mRes] = await Promise.all([
-          fetch(`http://localhost:3001/api/v1/projects/${projectId}`),
-          fetch(`http://localhost:3001/api/v1/models`)
+          fetch(apiUrl(`/api/v1/projects/${projectId}`)),
+          fetch(apiUrl(`/api/v1/models`))
         ]);
         const pData = await pRes.json();
         const mData = await mRes.json();

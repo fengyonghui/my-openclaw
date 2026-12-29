@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { FolderPlus, FolderOpen, ArrowRight, Settings, Plus, Trash2, Cpu, Save, Search, Check, Square, CheckSquare, X, Globe, Puzzle, Download, FileText, ExternalLink, Edit3, Eye, EyeOff, ArrowLeft, Bot, Sparkles, Grid3X3, Layers, Star, Rocket, ChevronRight, Tag } from 'lucide-react';
 import { useState, useEffect, useMemo } from 'react';
 import { Card, Button, Badge } from '../components/ui';
@@ -32,7 +33,7 @@ export function ProjectListPage({ onSelectProject }: { onSelectProject: (id: str
 
   useEffect(() => {
     // 优先获取系统默认 workspace 路径
-    fetch('http://localhost:3001/api/v1/system/info')
+    fetch(apiUrl('/api/v1/system/info'))
       .then(r => r.json())
       .then(info => {
         const ws = info.defaultWorkspace || '/mnt/d/workspace';
@@ -48,8 +49,8 @@ export function ProjectListPage({ onSelectProject }: { onSelectProject: (id: str
 
   useEffect(() => {
     Promise.all([
-      fetch('http://localhost:3001/api/v1/projects'),
-      fetch('http://localhost:3001/api/v1/models')
+      fetch(apiUrl('/api/v1/projects')),
+      fetch(apiUrl('/api/v1/models'))
     ]).then(async ([pRes, mRes]) => {
       setProjects(await pRes.json());
       setGlobalModels(await mRes.json());
@@ -78,7 +79,7 @@ export function ProjectListPage({ onSelectProject }: { onSelectProject: (id: str
   const handleDeleteProject = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
     if (!confirm('确定要永久删除该项目及其所有会话记录吗？此操作无法恢复。')) return;
-    const res = await fetch(`http://localhost:3001/api/v1/projects/${id}`, { method: 'DELETE' });
+    const res = await fetch(apiUrl(`/api/v1/projects/${id}`), { method: 'DELETE' });
     if (res.ok) setProjects(await res.json());
   };
 
@@ -86,7 +87,7 @@ export function ProjectListPage({ onSelectProject }: { onSelectProject: (id: str
     if (!newProjectForm.name.trim()) return alert('请填写项目名称');
     setCreatingProject(true);
     try {
-      const res = await fetch('http://localhost:3001/api/v1/projects', {
+      const res = await fetch(apiUrl('/api/v1/projects'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newProjectForm)
@@ -111,7 +112,7 @@ export function ProjectListPage({ onSelectProject }: { onSelectProject: (id: str
     if (!importProjectForm.workspace.trim()) return alert('请填写项目目录');
     setImportingProject(true);
     try {
-      const res = await fetch('http://localhost:3001/api/v1/projects/import', {
+      const res = await fetch(apiUrl('/api/v1/projects/import'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(importProjectForm)
@@ -135,7 +136,7 @@ export function ProjectListPage({ onSelectProject }: { onSelectProject: (id: str
   const loadDirectories = async (targetPath: string) => {
     setPickerLoading(true);
     try {
-      const res = await fetch(`http://localhost:3001/api/v1/system/ls?currentPath=${encodeURIComponent(targetPath)}`);
+      const res = await fetch(apiUrl(`/api/v1/system/ls?currentPath=${encodeURIComponent(targetPath)}`));
       if (!res.ok) throw new Error('读取目录失败');
       const data = await res.json();
       setPickerPath(data.currentPath || targetPath);

@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { Bot, FolderOpen, MessageSquare, Plus, Cpu, Sparkles, Search, Trash2, X, Calendar, Clock, ChevronRight, Zap, Settings, Star, GitBranch, ArrowRight, Activity, Layers } from 'lucide-react';
 import { useState, useEffect, useMemo } from 'react';
 import { Card, Button } from '../components/ui';
@@ -20,10 +21,10 @@ export function ProjectDashboardPage({ projectId, onOpenChat, onProjectUpdated }
       try {
         setLoading(true);
         const [projRes, chatRes, modelRes, agentRes] = await Promise.all([
-          fetch(`http://localhost:3001/api/v1/projects/${projectId}`),
-          fetch(`http://localhost:3001/api/v1/projects/${projectId}/chats?page=1&limit=100`),
-          fetch(`http://localhost:3001/api/v1/models`),
-          fetch(`http://localhost:3001/api/v1/projects/${projectId}/agents`)
+          fetch(apiUrl(`/api/v1/projects/${projectId}`)),
+          fetch(apiUrl(`/api/v1/projects/${projectId}/chats?page=1&limit=100`)),
+          fetch(apiUrl(`/api/v1/models`)),
+          fetch(apiUrl(`/api/v1/projects/${projectId}/agents`))
         ]);
         setProject(await projRes.json());
         // 处理分页响应
@@ -58,7 +59,7 @@ export function ProjectDashboardPage({ projectId, onOpenChat, onProjectUpdated }
   }, [filteredChats]);
 
   const handleSwitchModel = async (modelId: string) => {
-    const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}`, {
+    const res = await fetch(apiUrl(`/api/v1/projects/${projectId}`), {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ defaultModel: modelId })
@@ -72,14 +73,14 @@ export function ProjectDashboardPage({ projectId, onOpenChat, onProjectUpdated }
   const handleDeleteChat = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
     if (!confirm('确定要删除该会话吗？')) return;
-    const res = await fetch(`http://localhost:3001/api/v1/chats/${id}?projectId=${projectId}`, { method: 'DELETE' });
+    const res = await fetch(apiUrl(`/api/v1/chats/${id}?projectId=${projectId}`), { method: 'DELETE' });
     if (res.ok) {
       setChats(prev => prev.filter(c => String(c.id) !== String(id)));
     }
   };
 
   const handleCreateChat = async () => {
-    const res = await fetch('http://localhost:3001/api/v1/chats', {
+    const res = await fetch(apiUrl('/api/v1/chats'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ projectId, title: '新对话' })

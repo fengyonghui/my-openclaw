@@ -1,3 +1,4 @@
+import { apiUrl } from '../../lib/api';
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import type { Attachment, Message } from './types';
 
@@ -221,9 +222,9 @@ export function useChatHooks(
     if (!opts.silent) setLoading(true);
     try {
       const [pRes, mRes, cRes] = await Promise.all([
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}`),
-        fetch(`http://localhost:3001/api/v1/models`),
-        fetch(`http://localhost:3001/api/v1/chats/${chatId}?projectId=${projectId}`),
+        fetch(apiUrl(`/api/v1/projects/${projectId}`)),
+        fetch(apiUrl(`/api/v1/models`)),
+        fetch(apiUrl(`/api/v1/chats/${chatId}?projectId=${projectId}`)),
       ]);
       const pData = await pRes.json();
       const mData = await mRes.json();
@@ -288,7 +289,7 @@ export function useChatHooks(
     async function checkStreaming() {
       if (cancelled || stopped) return;
       try {
-        const res = await fetch(`http://localhost:3001/api/v1/chats/${chatId}/status`);
+        const res = await fetch(apiUrl(`/api/v1/chats/${chatId}/status`));
         const data = await res.json();
         if (cancelled || stopped) return;
 

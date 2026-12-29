@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import React, { useState, useEffect, useCallback } from 'react';
 import { Search, RefreshCw, Plus, X, Check, Trash2, Edit, ChevronLeft, ChevronRight, CheckCircle2 } from 'lucide-react';
 
@@ -36,11 +37,11 @@ const metadataApi = {
   listPage: async (pageNum: number, pageSize: number, keyword?: string) => {
     const params = new URLSearchParams({ pageNum: String(pageNum), pageSize: String(pageSize) });
     if (keyword) params.set('keyword', keyword);
-    const res = await fetch(`http://localhost:3001/api/v1/table-metadata?${params}`);
+    const res = await fetch(apiUrl(`/api/v1/table-metadata?${params}`));
     return res.json();
   },
   save: async (data: any) => {
-    const res = await fetch('http://localhost:3001/api/v1/table-metadata', {
+    const res = await fetch(apiUrl('/api/v1/table-metadata'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -49,7 +50,7 @@ const metadataApi = {
     return res.json();
   },
   update: async (id: number, data: any) => {
-    const res = await fetch(`http://localhost:3001/api/v1/table-metadata/${id}`, {
+    const res = await fetch(apiUrl(`/api/v1/table-metadata/${id}`), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -58,12 +59,12 @@ const metadataApi = {
     return res.json();
   },
   delete: async (id: number) => {
-    const res = await fetch(`http://localhost:3001/api/v1/table-metadata/${id}`, { method: 'DELETE' });
+    const res = await fetch(apiUrl(`/api/v1/table-metadata/${id}`), { method: 'DELETE' });
     if (!res.ok) throw new Error(await res.text());
     return res.json();
   },
   refreshCache: async () => {
-    const res = await fetch('http://localhost:3001/api/v1/table-metadata/refresh-cache', { method: 'POST' });
+    const res = await fetch(apiUrl('/api/v1/table-metadata/refresh-cache'), { method: 'POST' });
     if (!res.ok) throw new Error(await res.text());
     return res.json();
   },

@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Cpu, Plus, Trash2, Search, Server, X, Check, AlertCircle, Loader2, Eye, EyeOff, ChevronDown, ChevronRight, ScanLine, Keyboard, Globe, ChevronUp, Sparkles, Settings, Network } from 'lucide-react';
 import { Card, Button, Badge } from '../components/ui';
@@ -58,7 +59,7 @@ export function ModelsPage() {
 
   const fetchModels = useCallback(async () => {
     try {
-      const res = await fetch('http://localhost:3001/api/v1/models');
+      const res = await fetch(apiUrl('/api/v1/models'));
       const data = await res.json();
       setModels(data);
     } catch (err) { console.error('获取模型列表失败', err); }
@@ -86,7 +87,7 @@ export function ModelsPage() {
     if (!confirm('确定要删除这个模型配置吗？')) return;
     setDeletingId(id);
     try {
-      const res = await fetch(`http://localhost:3001/api/v1/models/${id}`, { method: 'DELETE' });
+      const res = await fetch(apiUrl(`/api/v1/models/${id}`), { method: 'DELETE' });
       if (res.ok) setModels(await res.json());
     } catch (err) { alert('删除失败'); }
     finally { setDeletingId(null); }
@@ -96,7 +97,7 @@ export function ModelsPage() {
     setSyncing(true);
     setSyncResult(null);
     try {
-      const res = await fetch('http://localhost:3001/api/v1/models/sync-from-provider', {
+      const res = await fetch(apiUrl('/api/v1/models/sync-from-provider'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
@@ -346,7 +347,7 @@ function BatchImportDialog({ onClose, onSuccess }: { onClose: () => void; onSucc
     if (!baseUrl.trim()) { setScanError('请输入 Base URL'); return; }
     setScanning(true); setScanError(''); setRemoteModels([]); setSelectedRemote(new Set());
     try {
-      const res = await fetch('http://localhost:3001/api/v1/models/fetch-remote', {
+      const res = await fetch(apiUrl('/api/v1/models/fetch-remote'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ baseUrl: baseUrl.trim(), apiKey: apiKey.trim() }),
       });
@@ -375,7 +376,7 @@ function BatchImportDialog({ onClose, onSuccess }: { onClose: () => void; onSucc
     setImporting(true); setImportedCount(0);
     try {
       const toImport = remoteModels.filter(m => selectedRemote.has(m.id));
-      const res = await fetch('http://localhost:3001/api/v1/models', {
+      const res = await fetch(apiUrl('/api/v1/models'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(toImport.map(m => ({
           id: `remote-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -403,7 +404,7 @@ function BatchImportDialog({ onClose, onSuccess }: { onClose: () => void; onSucc
     if (validEntries.length === 0) { setManualError('至少需要填写一组完整的模型信息'); return; }
     setImporting(true); setManualError('');
     try {
-      const res = await fetch('http://localhost:3001/api/v1/models', {
+      const res = await fetch(apiUrl('/api/v1/models'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(validEntries.map((e, i) => ({
           id: `manual-${Date.now()}-${i}`, name: e.name.trim(),
@@ -653,7 +654,7 @@ function AddModelDialog({ onClose, onSuccess }: { onClose: () => void; onSuccess
     if (!isValid) return;
     setSubmitting(true); setError('');
     try {
-      const res = await fetch('http://localhost:3001/api/v1/models', {
+      const res = await fetch(apiUrl('/api/v1/models'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: `manual-${Date.now()}`, name: form.name.trim(), provider: form.provider.trim(),

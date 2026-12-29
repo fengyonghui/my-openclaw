@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { Activity, MessageSquare, Clock, Heart, Zap, Settings, Bot, Bell, ChevronRight } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { Card, Badge } from '../components/ui';
@@ -22,8 +23,8 @@ export function ActivityPage({ projectId }: { projectId: string }) {
       try {
         setLoading(true);
         const [chatRes, heartbeatRes] = await Promise.all([
-          fetch(`http://localhost:3001/api/v1/projects/${projectId}/chats`),
-          fetch(`http://localhost:3001/api/v1/heartbeats/history?projectId=${projectId}&limit=20`)
+          fetch(apiUrl(`/api/v1/projects/${projectId}/chats`)),
+          fetch(apiUrl(`/api/v1/heartbeats/history?projectId=${projectId}&limit=20`))
         ]);
 
         const chats = await chatRes.json().catch(() => []);

@@ -1,3 +1,4 @@
+import { apiUrl } from '../../lib/api';
 import type { Message, Attachment } from "./types";
 
 // SSE 事件处理器（供 handleSend / handleResend 复用）
@@ -160,7 +161,7 @@ export function useChatActions(deps: ChatActionsDeps) {
       const attachmentData = userAttachments.map(att => ({
         id: att.id, name: att.name, type: att.type, size: att.size, dataUrl: att.dataUrl,
       }));
-      const response = await fetch(`http://localhost:3001/api/v1/chats/${chatId}/send`, {
+      const response = await fetch(apiUrl(`/api/v1/chats/${chatId}/send`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         // 必须带 projectId（2026-10-30 修复）：
@@ -261,7 +262,7 @@ export function useChatActions(deps: ChatActionsDeps) {
       const attachmentData = (userMsg.attachments || []).map(att => ({
         id: att.id, name: att.name, type: att.type, size: att.size, dataUrl: att.dataUrl,
       }));
-      const response = await fetch(`http://localhost:3001/api/v1/chats/${chatId}/resend`, {
+      const response = await fetch(apiUrl(`/api/v1/chats/${chatId}/resend`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messageId: userMsg.id, content: text, attachments: attachmentData }),
@@ -328,7 +329,7 @@ export function useChatActions(deps: ChatActionsDeps) {
     if (msgIndex === -1) return;
     setMessagesLocal(prev => prev.slice(0, msgIndex));
     try {
-      await fetch(`http://localhost:3001/api/v1/chats/${chatId}/messages?projectId=${projectId}`, {
+      await fetch(apiUrl(`/api/v1/chats/${chatId}/messages?projectId=${projectId}`), {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ fromMessageId: msg.id }),
@@ -342,7 +343,7 @@ export function useChatActions(deps: ChatActionsDeps) {
   const handleStop = async (): Promise<void> => {
     if (!chatId) return;
     try {
-      await fetch(`http://localhost:3001/api/v1/chats/${chatId}/stop`, { method: "POST" });
+      await fetch(apiUrl(`/api/v1/chats/${chatId}/stop`), { method: "POST" });
       setIsTyping(false);
     } catch (err) {
       console.error("Stop failed:", err);
@@ -374,7 +375,7 @@ export function useChatActions(deps: ChatActionsDeps) {
     if (!window.confirm("确定要清空所有对话历史吗？此操作不可恢复。")) return;
     setMessagesLocal([]);
     try {
-      await fetch(`http://localhost:3001/api/v1/chats/${chatId}?projectId=${projectId}`, {
+      await fetch(apiUrl(`/api/v1/chats/${chatId}?projectId=${projectId}`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messages: [] }),
@@ -387,7 +388,7 @@ export function useChatActions(deps: ChatActionsDeps) {
   // 更新聊天
   const handleUpdateChat = async (updates: any): Promise<void> => {
     try {
-      const res = await fetch(`http://localhost:3001/api/v1/chats/${chatId}?projectId=${projectId}`, {
+      const res = await fetch(apiUrl(`/api/v1/chats/${chatId}?projectId=${projectId}`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(updates),

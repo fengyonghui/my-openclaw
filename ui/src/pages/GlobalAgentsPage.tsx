@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { Bot, Plus, Trash2, Edit3, Save, X, Search, ShieldCheck, UserCheck, Sparkles, Users, ChevronRight, Loader2 } from 'lucide-react';
 import { useState, useEffect, useMemo } from 'react';
 import { Card, Button, Badge } from '../components/ui';
@@ -19,7 +20,7 @@ export function GlobalAgentsPage() {
 
   const fetchAgents = async () => {
     try {
-      const res = await fetch('http://localhost:3001/api/v1/projects/global/agents');
+      const res = await fetch(apiUrl('/api/v1/projects/global/agents'));
       const data = await res.json();
       setAgents(Array.isArray(data) ? data : []);
     } catch (err) { console.error(err); }
@@ -44,8 +45,8 @@ export function GlobalAgentsPage() {
     try {
       const isEditing = Boolean(editingAgent);
       const url = isEditing
-        ? `http://localhost:3001/api/v1/projects/global/agents/${editingAgent.id}`
-        : 'http://localhost:3001/api/v1/projects/global/agents';
+        ? apiUrl(`/api/v1/projects/global/agents/${editingAgent.id}`)
+        : apiUrl('/api/v1/projects/global/agents');
       
       const res = await fetch(url, {
         method: isEditing ? 'PATCH' : 'POST',
@@ -77,7 +78,7 @@ export function GlobalAgentsPage() {
   const handleDelete = async (id: string) => {
     if (!confirm('确定要删除这个全局成员吗？')) return;
     try {
-      const res = await fetch(`http://localhost:3001/api/v1/projects/global/agents/${id}`, {
+      const res = await fetch(apiUrl(`/api/v1/projects/global/agents/${id}`), {
         method: 'DELETE'
       });
       if (res.ok) await fetchAgents();

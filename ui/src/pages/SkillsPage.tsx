@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { Zap, Puzzle, Download, Trash2, CheckCircle2, Search, Info, ExternalLink, Globe, Plus, X, FileText, Box, Lock, Unlock, Save, Sparkles, Wrench, Shield, Package } from 'lucide-react';
 import { useState, useEffect, useMemo } from 'react';
 import { Card, Button, Badge } from '../components/ui';
@@ -27,7 +28,7 @@ export function SkillsPage({ projectId, onSaved }: { projectId: string; onSaved?
   const fetchData = async () => {
     if (!projectId) {
       try {
-        const res = await fetch('http://localhost:3001/api/v1/skills');
+        const res = await fetch(apiUrl('/api/v1/skills'));
         setAllGlobalSkills(await res.json());
       } catch (err) { console.error(err); }
       setLoading(false);
@@ -36,9 +37,9 @@ export function SkillsPage({ projectId, onSaved }: { projectId: string; onSaved?
     
     try {
       const [skillsRes, projectRes, privateRes] = await Promise.all([
-        fetch('http://localhost:3001/api/v1/skills'),
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}`),
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}/skills/private`)
+        fetch(apiUrl('/api/v1/skills')),
+        fetch(apiUrl(`/api/v1/projects/${projectId}`)),
+        fetch(apiUrl(`/api/v1/projects/${projectId}/skills/private`))
       ]);
       setAllGlobalSkills(await skillsRes.json());
       setProjectData(await projectRes.json());
@@ -69,7 +70,7 @@ export function SkillsPage({ projectId, onSaved }: { projectId: string; onSaved?
   }, [allGlobalSkills, searchQuery]);
 
   const toggleGlobalSkill = async (skillId: string) => {
-    const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/skills/toggle`, {
+    const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/skills/toggle`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ skillId })
@@ -83,7 +84,7 @@ export function SkillsPage({ projectId, onSaved }: { projectId: string; onSaved?
 
   const handleDeleteGlobal = async (id: string) => {
     if (!confirm('确定要从全局技能池中永久移除此技能吗？')) return;
-    const res = await fetch(`http://localhost:3001/api/v1/skills/${id}`, { method: 'DELETE' });
+    const res = await fetch(apiUrl(`/api/v1/skills/${id}`), { method: 'DELETE' });
     if (res.ok) setAllGlobalSkills(await res.json());
   };
 
@@ -94,7 +95,7 @@ export function SkillsPage({ projectId, onSaved }: { projectId: string; onSaved?
     }
     setSavingPrivate(true);
     try {
-      const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/skills/private`, {
+      const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/skills/private`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -115,7 +116,7 @@ export function SkillsPage({ projectId, onSaved }: { projectId: string; onSaved?
 
   const handleDeletePrivateSkill = async (skillId: string) => {
     if (!confirm('确定要删除此项目私有技能吗？')) return;
-    const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/skills/private/${skillId}`, {
+    const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/skills/private/${skillId}`), {
       method: 'DELETE'
     });
     if (res.ok) setProjectPrivateSkills(await res.json());
@@ -129,7 +130,7 @@ export function SkillsPage({ projectId, onSaved }: { projectId: string; onSaved?
     }
     setSavingGlobal(true);
     try {
-      const res = await fetch('http://localhost:3001/api/v1/skills', {
+      const res = await fetch(apiUrl('/api/v1/skills'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -156,7 +157,7 @@ export function SkillsPage({ projectId, onSaved }: { projectId: string; onSaved?
     }
     setImportingFromUrl(true);
     try {
-      const res = await fetch('http://localhost:3001/api/v1/skills/import', {
+      const res = await fetch(apiUrl('/api/v1/skills/import'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: globalSkillUrl.trim() })

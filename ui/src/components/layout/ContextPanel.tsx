@@ -1,3 +1,4 @@
+import { apiUrl } from '../../lib/api';
 import { Brain, FileText, Layout, LucideIcon, Zap, Activity, Info, FolderOpen, Cpu, Bot, Puzzle, Clock, TrendingUp, Circle } from 'lucide-react';
 import { useState, useEffect } from 'react';
 
@@ -39,10 +40,10 @@ export function ContextPanel({ projectId, refreshKey }: { projectId?: string, re
   useEffect(() => {
     if (projectId) {
       Promise.all([
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}`),
-        fetch(`http://localhost:3001/api/v1/models`),
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}/agents`),
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}/skills`),
+        fetch(apiUrl(`/api/v1/projects/${projectId}`)),
+        fetch(apiUrl(`/api/v1/models`)),
+        fetch(apiUrl(`/api/v1/projects/${projectId}/agents`)),
+        fetch(apiUrl(`/api/v1/projects/${projectId}/skills`)),
       ]).then(async ([pRes, mRes, aRes, sRes]) => {
         const pData = await pRes.json();
         const mData = await mRes.json();

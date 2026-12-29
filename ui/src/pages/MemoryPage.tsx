@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { Brain, Plus, Trash2, ShieldCheck, X, BookOpen, Zap } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { Card, Button, Badge } from '../components/ui';
@@ -22,8 +23,8 @@ export function MemoryPage({ projectId }: { projectId: string }) {
     setLoading(true);
     try {
       const [memRes, mdRes] = await Promise.all([
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}/memory`),
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}/memory-file`),
+        fetch(apiUrl(`/api/v1/projects/${projectId}/memory`)),
+        fetch(apiUrl(`/api/v1/projects/${projectId}/memory-file`)),
       ]);
       const memData = await memRes.json();
       const mdData = await mdRes.json();
@@ -41,7 +42,7 @@ export function MemoryPage({ projectId }: { projectId: string }) {
   const handleAddMemory = async () => {
     if (!newMemory.content) return alert('内容不能为空');
     const tags = newMemory.tags.split(',').map(t => t.trim()).filter(Boolean);
-    const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/memory`, {
+    const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/memory`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content: newMemory.content, category: 'manual', tags }),
@@ -55,9 +56,9 @@ export function MemoryPage({ projectId }: { projectId: string }) {
 
   const handleDeleteMemory = async (id: string) => {
     if (!confirm('确定删除这条记忆？')) return;
-    const db = await (await fetch(`http://localhost:3001/api/v1/db`)).json();
+    const db = await (await fetch(apiUrl(`/api/v1/db`))).json();
     db.memories = (db.memories || []).filter((m: any) => m.id !== id);
-    await fetch(`http://localhost:3001/api/v1/db`, {
+    await fetch(apiUrl(`/api/v1/db`), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(db),

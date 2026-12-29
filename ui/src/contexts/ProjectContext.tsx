@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 
 interface Project {
@@ -53,9 +54,9 @@ export function ProjectProvider({ projectId, refreshKey, children }: ProjectProv
     try {
       // 并行加载项目信息、Agent 和技能
       const [projectRes, agentsRes, skillsRes] = await Promise.all([
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}`),
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}/agents`),
-        fetch(`http://localhost:3001/api/v1/projects/${projectId}/skills`)
+        fetch(apiUrl(`/api/v1/projects/${projectId}`)),
+        fetch(apiUrl(`/api/v1/projects/${projectId}/agents`)),
+        fetch(apiUrl(`/api/v1/projects/${projectId}/skills`))
       ]);
 
       const [projectData, agentsData, skillsData] = await Promise.all([

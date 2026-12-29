@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { FolderOpen, FileText, FileCode, MoreVertical, Search, Upload, RefreshCw, Cpu, Database, Folder, Eye, EyeOff, Settings as SettingsIcon, ChevronRight, ArrowUp, Home, HardDrive, SearchX, File, X, ExternalLink } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { Card, Button, Badge } from '../components/ui';
@@ -23,7 +24,7 @@ export function FilesPage({ projectId }: { projectId: string }) {
   const fetchFiles = async (path: string = '') => {
     try {
       setLoading(true);
-      const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/files?subPath=${encodeURIComponent(path)}&showHidden=${showHidden}`);
+      const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/files?subPath=${encodeURIComponent(path)}&showHidden=${showHidden}`));
       const data = await res.json();
       
       // 排序：文件夹优先，然后按名称排序
@@ -84,7 +85,7 @@ export function FilesPage({ projectId }: { projectId: string }) {
     
     try {
       const res = await fetch(
-        `http://localhost:3001/api/v1/projects/${projectId}/files/search?keyword=${encodeURIComponent(searchKeyword)}&path=${encodeURIComponent(currentPath || '')}`
+        apiUrl(`/api/v1/projects/${projectId}/files/search?keyword=${encodeURIComponent(searchKeyword)}&path=${encodeURIComponent(currentPath || '')}`)
       );
       const data = await res.json();
       setSearchResults(data.results || []);
@@ -106,7 +107,7 @@ export function FilesPage({ projectId }: { projectId: string }) {
     
     try {
       const res = await fetch(
-        `http://localhost:3001/api/v1/projects/${projectId}/files/content?path=${encodeURIComponent(fullPath)}&limit=500`
+        apiUrl(`/api/v1/projects/${projectId}/files/content?path=${encodeURIComponent(fullPath)}&limit=500`)
       );
       const data = await res.json();
       setPreviewFile({
@@ -138,7 +139,7 @@ export function FilesPage({ projectId }: { projectId: string }) {
     
     try {
       const res = await fetch(
-        `http://localhost:3001/api/v1/projects/${projectId}/files/content?path=${encodeURIComponent(fullPath)}&limit=500`
+        apiUrl(`/api/v1/projects/${projectId}/files/content?path=${encodeURIComponent(fullPath)}&limit=500`)
       );
       const data = await res.json();
       setPreviewFile({

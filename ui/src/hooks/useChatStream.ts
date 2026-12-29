@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import { useRef } from 'react';
 
 export function useChatStream(chatId: string, projectId: string, setMessages: any, setIsTyping: any, setInput: any, setAttachments: any, setVoiceInput: any) {
@@ -7,7 +8,7 @@ export function useChatStream(chatId: string, projectId: string, setMessages: an
     abortControllerRef.current?.abort();
     if (chatId) {
       try {
-        await fetch(`http://localhost:3001/api/v1/chats/${chatId}/stop`, { method: 'POST' });
+        await fetch(apiUrl(`/api/v1/chats/${chatId}/stop`), { method: 'POST' });
         setIsTyping(false);
       } catch (err) { console.error(err); }
     }
@@ -18,7 +19,7 @@ export function useChatStream(chatId: string, projectId: string, setMessages: an
     abortControllerRef.current = new AbortController();
 
     try {
-      const response = await fetch(`http://localhost:3001/api/v1/chats/${chatId}/send`, {
+      const response = await fetch(apiUrl(`/api/v1/chats/${chatId}/send`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
