@@ -37,6 +37,10 @@ export {
   normalizeToolCallId,
   cleanMentions,
   filterOrphanToolCalls,
+  compactRunningContext,
+  estimateTextTokens,
+  flattenContent,
+  stripThinkingFromHistory,
   type Message,
   type ChatContext
 } from './ChatMessageBuilder.js';

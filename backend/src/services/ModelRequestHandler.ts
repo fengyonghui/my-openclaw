@@ -24,6 +24,8 @@ export interface ModelConfig {
   modelId: string;
   temperature?: number;
   maxTokens?: number;
+  /** 模型真实上下文窗口（token） */
+  contextWindow?: number;
   priority?: number;
 }
 

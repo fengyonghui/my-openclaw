@@ -30,6 +30,8 @@ export interface ModelConfig {
   modelId: string;
   temperature: number;
   maxTokens: number;
+  /** 模型真实上下文窗口（token）。缺省时后端按 maxTokens*4 兜底估算。 */
+  contextWindow?: number;
 }
 
 export class DbService {

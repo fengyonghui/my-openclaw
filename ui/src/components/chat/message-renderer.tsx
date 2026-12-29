@@ -2,6 +2,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Bot, Check, User, MessageSquare, Wrench, FileText, RefreshCw, Trash2 } from 'lucide-react';
 import { ThinkBlock, PreBlock } from './renderers';
+import { parseThinkContent } from './think-content';
 import type { Message as MessageType } from './types';
 
 // 空消息列表欢迎界面
@@ -52,20 +53,8 @@ export function MessageBubble({
   handleResend?: (msg: MessageType) => void;
   handleDelete?: (msg: MessageType) => void;
 }) {
-  // think 标签解析
-  const END_THINK = '[/think]';
-  const START_THINK = '<think>';
-  const tIdx = m.content.lastIndexOf(END_THINK);
-  const sIdx = m.content.indexOf(START_THINK);
-  let thinkContent = '';
-  let rawBody = m.content;
-  if (tIdx !== -1 && sIdx !== -1 && tIdx > sIdx) {
-    const rawThink = m.content.slice(sIdx + START_THINK.length, tIdx);
-    thinkContent = rawThink.trim();
-    rawBody = m.content.slice(tIdx + END_THINK.length).trimStart();
-  } else if (sIdx !== -1 && tIdx === -1) {
-    rawBody = m.content;
-  }
+  // think 标签解析（常量与规则见 think-content.ts）
+  const { thinkContent, body: rawBody } = parseThinkContent(m.content);
   const cleanThink = thinkContent
     .replace(/<invoke\s+[^<]*>[\s\S]*?<\/invoke>/gi, '')
     .replace(/&lt;invoke\s+[^<]*&gt;[\s\S]*?&lt;\/invoke&gt;/gi, '')

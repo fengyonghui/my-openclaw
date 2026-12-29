@@ -426,9 +426,40 @@ export interface ContextWindowConfig {
 
 /**
  * 根据模型配置获取上下文窗口大小
- * - 优先使用模型配置中的 contextWindow
- * - 其次使用 maxTokens * 4（粗略估算）
- * - 最后使用默认值 128000
+ *
+ * 优先级：
+ *   1. 模型配置里的 contextWindow（真实值，模型管理页可填）
+ *   2. maxTokens * 4（粗略估算，仅作兜底）
+ *   3. 默认 128000
+ *
+ * 为什么不能只靠估算（2026-12-25）：
+ *   `maxTokens * 4` 是**输出预算**的 4 倍，跟真实上下文窗口没有必然关系。
+ *   实测 MiniMax-M2.5-highspeed 的真实上限 ≈ 196608 prompt tokens，
+ *   而配置里 maxTokens=4096 → 估算成 16384，比真实值小 12 倍。
+ *   后果有两头：
+ *     - 估大了 → 预算给太多，请求打满上游窗口被拒（context window exceeds limit）
+ *     - 估小了 → 白白浪费本可用的上下文，工具结果被过早截断
+ *   所以真实值必须能配（见模型管理页 Context Window 字段）。
+ *
+ * 未配置时的兜底（2026-12-25 修正）：
+ *   以前是 `maxTokens * 4`。maxTokens 是**输出**预算（这里普遍配 4096），
+ *   于是兜底出 16384 这种窗口 —— 比 MiniMax 实测真实值（196608 / 385000+）
+ *   小一个数量级，也低于本系统里任何一个现役模型的真实窗口。
+ *
+ *   危害不是「浪费上下文」这么简单：工具循环里 compactRunningContext
+ *   会**照着这个假窗口去裁**，实测把预算压到 6380 tokens，
+ *   于是每一轮工具结果都被强制砍到 400 字 —— 模型等于失忆，
+ *   表现为「agent 反复读同一个文件、任务永远推不动」。
+ *
+ *   所以兜底改成 DEFAULT_CONTEXT_WINDOW(128000)：一个不会小到自废武功、
+ *   又不至于大到必然被拒的中间值。真被打回时 chats.ts 有
+ *   「识别 context window 报错 → 砍半上下文再重试」的路径兜底，
+ *   比一上来就把工具结果压成 400 字安全得多。
+ *
+ *   ⚠️ 128000 是**兜底值不是实测值**——本次只实测了
+ *      MiniMax-M2.5-highspeed(≈196608) 和 MiniMax-M3(≈385000)，
+ *      其余模型（DeepSeek-Flash 等）因 Token Plan 额度耗尽未能实测。
+ *      能用真实值的模型请直接在模型配置里填 contextWindow。
  */
 export function getModelContextWindow(modelCfg?: ContextWindowConfig): number {
   if (!modelCfg) return DEFAULT_CONTEXT_WINDOW;
@@ -436,9 +467,6 @@ export function getModelContextWindow(modelCfg?: ContextWindowConfig): number {
   if (modelCfg.contextWindow && modelCfg.contextWindow > 0) {
     return modelCfg.contextWindow;
   }
-  // 根据 maxTokens 估算（maxTokens 通常占 context 的 25-50%）
-  if (modelCfg.maxTokens && modelCfg.maxTokens > 0) {
-    return Math.max(modelCfg.maxTokens * 4, 8192);
-  }
-  return DEFAULT_CONTEXT_WINDOW;
+  // 未配置 → 保守下限 128K（不再用 maxTokens*4 反推）
+  return Math.max(DEFAULT_CONTEXT_WINDOW, 8192);
 }

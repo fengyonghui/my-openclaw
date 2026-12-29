@@ -193,6 +193,34 @@ export async function appendMessageDual(chatId: string, message: any, projectId?
 }
 
 /**
+ * 更新指定消息的字段并回写（用于 /resend 以请求体内容覆盖存储内容）
+ *
+ * 背景 (2026-12-22)：前端重发时会把 content / attachments 一起发来，
+ *   但后端 /resend 原先完全忽略这两个字段，只依赖存储里那条消息。
+ *   一旦存储里的文本是空的（只传附件没打字、或某条写入路径存了空串），
+ *   重发就是拿一条空消息去跑 LLM —— 表现就是「重发后回复中断/答非所问」。
+ */
+export async function updateMessageDual(
+  chatId: string,
+  messageId: string,
+  patch: { content?: string; attachments?: any[]; parsedAttachments?: any[] },
+  projectId?: string
+): Promise<boolean> {
+  const chat = await readChat(chatId, projectId);
+  if (!chat || !Array.isArray(chat.messages)) return false;
+
+  const msg = chat.messages.find((m: any) => String(m.id) === String(messageId));
+  if (!msg) return false;
+
+  if (typeof patch.content === 'string') msg.content = patch.content;
+  if (Array.isArray(patch.attachments)) msg.attachments = patch.attachments;
+  if (Array.isArray(patch.parsedAttachments)) msg.parsedAttachments = patch.parsedAttachments;
+
+  await writeChatDual(chat);
+  return true;
+}
+
+/**
  * 截断消息（resend 时删除 fromMessageId 之后的回复，保留该消息本身）并双写
  * 语义：fromMessageId 这条保留（用户消息），只删它之后的 assistant/tool 回复。
  *

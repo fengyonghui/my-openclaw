@@ -1,3 +1,4 @@
+import { apiUrl } from '../../lib/api';
 import { useState, useEffect, useMemo } from 'react';
 import { Plus, X, Check, AlertCircle, Loader2, Eye, EyeOff } from 'lucide-react';
 import { Button } from '../ui';
@@ -12,6 +13,8 @@ export interface ModelConfig {
   modelId: string;
   temperature: number;
   maxTokens: number;
+  /** 模型上下文窗口（token）。留 0 = 后端按 maxTokens*4 兜底估算。 */
+  contextWindow?: number;
 }
 
 export interface AddModelForm {
@@ -22,6 +25,7 @@ export interface AddModelForm {
   modelId: string;
   temperature: number;
   maxTokens: number;
+  contextWindow: number;
 }
 
 export const EMPTY_FORM: AddModelForm = {
@@ -32,6 +36,7 @@ export const EMPTY_FORM: AddModelForm = {
   modelId: '',
   temperature: 0.7,
   maxTokens: 4096,
+  contextWindow: 0,
 };
 
 export const PROVIDER_PRESETS: Record<string, { baseUrl: string; label: string; color: string }> = {
@@ -67,6 +72,7 @@ export function AddModelDialog({
     if (!form.apiKey.trim() && !isManualMode) errors.apiKey = '请输入 API Key'; // 简单处理
     if (form.temperature < 0 || form.temperature > 2) errors.temperature = 'Temperature 范围 0~2';
     if (form.maxTokens < 1) errors.maxTokens = 'Max Tokens 必须大于 0';
+    if (form.contextWindow < 0) errors.contextWindow = 'Context Window 不能为负';
     return errors;
   }, [form, isManualMode]);
 
@@ -91,7 +97,7 @@ export function AddModelDialog({
     setError('');
 
     try {
-      const res = await fetch('http://localhost:3001/api/v1/models', {
+      const res = await fetch(apiUrl('/api/v1/models'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -103,6 +109,7 @@ export function AddModelDialog({
           modelId: form.modelId.trim(),
           temperature: form.temperature,
           maxTokens: form.maxTokens,
+          ...(form.contextWindow > 0 ? { contextWindow: form.contextWindow } : {}),
         }),
       });
 
@@ -293,6 +300,23 @@ export function AddModelDialog({
               error={validation.maxTokens}
               type="number"
             />
+          </div>
+
+          {/* Context Window */}
+          <div className="space-y-2">
+            <label className="text-[10px] font-black uppercase text-slate-400 tracking-widest ml-1">Context Window (tokens)</label>
+            <FormField
+              label=""
+              placeholder="0 = 自动估算"
+              value={String(form.contextWindow)}
+              onChange={v => updateField('contextWindow', parseInt(v) || 0)}
+              error={validation.contextWindow}
+              type="number"
+            />
+            <p className="text-[10px] text-slate-400 leading-relaxed">
+              留 0 由后端按 maxTokens×4 估算。填写真实值可避免上下文预算算小导致请求被上游拒绝
+              （实测 MiniMax-M2.5-highspeed ≈ 196608）。
+            </p>
           </div>
 
           {/* Error */}

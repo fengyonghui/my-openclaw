@@ -89,9 +89,52 @@ export function invalidateSystemCache(projectId?: string): void {
 // Token 估算
 // ============================================================
 
-/** 粗略估算字符串 token 数（chars / 4） */
+/** 把 message.content（string / 多模态数组 / 对象）统一摊平成字符串，用于估算与压缩 */
+export function flattenContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (content == null) return '';
+  try {
+    return JSON.stringify(content);
+  } catch {
+    return String(content);
+  }
+}
+
+/**
+ * 估算字符串 token 数（CJK 感知）。
+ *
+ * 原来一律按 `chars / 4`，对英文/代码接近实测值
+ * （2026-12-25 用 MiniMax 真实 usage 标定：3.95 chars/token），
+ * 但**中文严重低估** —— 一个汉字通常就是 1 个 token，不是 0.25 个。
+ * 低估会让 token 预算「看着还剩很多」，实际早已打满，
+ * 正是上下文超限却不再裁剪的原因之一。
+ *
+ * 取值：CJK 字符 1 token/字，其它 3.5 字符/token（比实测 3.95 略保守）。
+ */
+export function estimateTextTokens(s: string): number {
+  if (!s) return 0;
+  let cjk = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    // CJK 统一表意文字 + 扩展 A + 兼容标点 + 全角 + 假名
+    if (
+      (c >= 0x3000 && c <= 0x30ff) ||
+      (c >= 0x3400 && c <= 0x4dbf) ||
+      (c >= 0x4e00 && c <= 0x9fff) ||
+      (c >= 0xac00 && c <= 0xd7af) ||
+      (c >= 0xf900 && c <= 0xfaff) ||
+      (c >= 0xff00 && c <= 0xff60)
+    ) {
+      cjk++;
+    }
+  }
+  const other = s.length - cjk;
+  return Math.ceil(cjk + other / 3.5);
+}
+
+/** 粗略估算字符串 token 数 */
 function estimateStrTokens(s: string): number {
-  return Math.ceil((s?.length || 0) / 4);
+  return estimateTextTokens(s);
 }
 
 /** 估算消息的 token 数（支持字符串和数组 content） */
@@ -104,7 +147,11 @@ function estimateMessageTokens(msg: Message): number {
     return estimateStrTokens(content);
   }
   if (msg.role === 'assistant' && msg.tool_calls) {
-    return estimateStrTokens(JSON.stringify(msg.tool_calls));
+    // 注意：assistant 带 tool_calls 时**也有 content**（MiniMax 把思考吐在这里，
+    // 一轮能有一两万字）。原来只算 tool_calls 不算 content，直接把上下文里
+    // 最大的一块漏掉了 → 预算虚低 → 不裁剪 → 上游打回超限。
+    const content = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
+    return estimateStrTokens(content) + estimateStrTokens(JSON.stringify(msg.tool_calls));
   }
   return estimateStrTokens(typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content));
 }
@@ -746,11 +793,21 @@ export function buildHistoryMessages(
   const transformed: Message[] = processedHistory.map(m => transformMessage(m));
   console.log(`[buildHistoryMessages] transformed.length=${transformed.length}, first few roles: ${transformed.slice(0,5).map(m=>m?.role).join(',')}`);
 
+  // Step 1.2: 剥离 assistant 历史里的 <think> 思考块
+  // 不剥离的话，一轮 2.6~3.3 万字符的思考会反复回灌，
+  // 模型会「接着上次的推理继续想」→ 烧光输出预算 → 正文为空（回复中断）。
+  const withoutThinking = stripThinkingFromHistory(transformed);
+  if (withoutThinking !== transformed) {
+    const before = transformed.reduce((s, m) => s + (typeof m.content === 'string' ? m.content.length : 0), 0);
+    const after = withoutThinking.reduce((s, m) => s + (typeof m.content === 'string' ? m.content.length : 0), 0);
+    console.log(`[buildHistoryMessages] stripThinking: ${before} → ${after} chars`);
+  }
+
   // Step 1.5: 移除"破损的 tool_call"及其对应 tool result
   // （LLM 之前轮次撞 max_tokens 留下的坏 args，会让 MiniMax 拒绝整条请求）
-  const cleaned = removeBrokenToolCalls(transformed);
-  if (cleaned.length !== transformed.length) {
-    console.log(`[buildHistoryMessages] removeBrokenToolCalls: ${transformed.length} → ${cleaned.length}`);
+  const cleaned = removeBrokenToolCalls(withoutThinking);
+  if (cleaned.length !== withoutThinking.length) {
+    console.log(`[buildHistoryMessages] removeBrokenToolCalls: ${withoutThinking.length} → ${cleaned.length}`);
   }
 
   // Step 1.7: 剩下的 tool_call 都是好的，做 id 规范化 + safeArgumentsJson（防御性）+ 截断
@@ -832,6 +889,40 @@ export function buildHistoryMessages(
   const finalResult = filterOrphanToolCalls(result);
   console.log(`[buildHistoryMessages] after second orphan filter: ${result.length} → ${finalResult.length}`);
   return finalResult;
+}
+
+/**
+ * 剥离 assistant 历史消息里的 <think> 思考块
+ *
+ * 背景 (2026-12-22)：MiniMax 推理模型把思考过程直接吐在 content 里，
+ * 一轮就能攒 2.6~3.3 万字符。实测某个会话的上下文 21K token 里绝大部分是这些思考垃圾，
+ * 而真正的用户输入只有几十个字。
+ *
+ * 更糟的是：这些思考往往是被 max_tokens 砍断的半截（`</think>` 之后正文为空），
+ * 模型下一轮看到「上一轮我思考到一半被砍断」，会接着上次的推理继续想，
+ * 把输出预算再次烧光 → 正文为空 → 表现为「回复被截断/中断」。
+ *
+ * 注意：tool_call 的 XML 标记在 </think> **之后**（实测位置 28863 > 关闭标签 28743），
+ *       所以不会被误删。
+ */
+export function stripThinkingFromHistory(messages: Message[]): Message[] {
+  let changed = false;
+  const out = messages.map((m) => {
+    if (m.role !== 'assistant') return m;
+    const content = typeof m.content === 'string' ? m.content : '';
+    if (!content.includes('<think>')) return m;
+
+    let cleaned = content.replace(/<think>[\s\S]*?<\/think>/gi, '');
+    const openIdx = cleaned.search(/<think>/i);
+    if (openIdx >= 0) cleaned = cleaned.slice(0, openIdx);   // 未闭合的残块
+    cleaned = cleaned.replace(/<\/?think>/gi, '').trim();
+    changed = true;
+
+    // 整条回复只有思考过程 → 换成占位说明，避免出现空 assistant 消息
+    if (!cleaned) return { ...m, content: '[上一轮模型只输出了思考过程，未产出正文]' };
+    return { ...m, content: cleaned };
+  });
+  return changed ? out : messages;
 }
 
 /**
@@ -1027,6 +1118,187 @@ function slidingWindowByTokens(
   }
 
   return filterOrphanToolCalls(result);
+}
+
+/** 估算一组消息的 token 数（对外暴露，供工具循环内的上下文裁剪复用） */
+export function estimateMessagesTokens(messages: Message[]): number {
+  return (messages || []).reduce((s, m) => s + estimateMessageTokens(m), 0);
+}
+
+/**
+ * 把消息切成「不可拆分的组」，用于安全裁剪。
+ *
+ * 一组 = 一条带 tool_calls 的 assistant + 紧跟其后、id 能配对上的所有 tool 结果。
+ * 其余消息各自成组。
+ *
+ * 为什么要分组：MiniMax 严格校验 tool_call 与 tool result 必须一一对应，
+ * 逐条裁剪会留下孤儿 → 上游 400 "tool call result does not follow tool call (2013)"。
+ * 整组删除则永远配对。
+ */
+function groupMessagesForTrimming(messages: Message[], startIndex: number): Message[][] {
+  const groups: Message[][] = [];
+  let i = startIndex;
+  while (i < messages.length) {
+    const m = messages[i];
+    const tcs = (m as any).tool_calls;
+    if (m.role === 'assistant' && Array.isArray(tcs) && tcs.length > 0) {
+      const ids = new Set(tcs.map((tc: any) => tc?.id).filter(Boolean));
+      const group: Message[] = [m];
+      let j = i + 1;
+      while (
+        j < messages.length &&
+        messages[j].role === 'tool' &&
+        (messages[j] as any).tool_call_id &&
+        ids.has((messages[j] as any).tool_call_id)
+      ) {
+        group.push(messages[j]);
+        j++;
+      }
+      groups.push(group);
+      i = j;
+      continue;
+    }
+    groups.push([m]);
+    i++;
+  }
+  return groups;
+}
+
+export interface RunningContextOptions {
+  /** 整个数组（含 system）的 token 预算 */
+  maxTokens: number;
+  /** 保留最近 N 个工具轮次原文（更老的只留摘要） */
+  keepRecentRounds?: number;
+  /** 头部锚定消息条数（system 之后） */
+  preserveHeadCount?: number;
+  /** 老轮次工具结果截断长度 */
+  oldToolMaxChars?: number;
+  /** 最近轮次工具结果截断长度（给足，模型要看清刚刚跑出来的东西） */
+  recentToolMaxChars?: number;
+}
+
+/**
+ * 工具循环内的上下文压缩。
+ *
+ * 背景 (2026-12-25)：`buildHistoryMessages` / `pruneContext` 只在**进循环前**
+ * 跑一次，循环里每轮往 finalMessages 追加 assistant + tool（含完整 shell 输出 /
+ * 文件内容 / 模型思考原文），全程不再裁剪。实测一个会话从 1 条涨到 127 条，
+ * 主模型直接被上游打回 "context window exceeds limit"。
+ *
+ * 策略（按省 token 效率排序，且永不破坏 tool_call 配对）：
+ *   1. 老轮次的 tool 结果截断成摘要（大头都在这里）
+ *   2. 仍超预算 → 整组丢弃最老的工具轮次
+ *   3. system、头部意图锚点、最后一条 user 问题、最近 N 轮 —— 永远保留
+ *
+ * 返回新数组；未超预算时原样返回（引用不变，调用方可据此判断有没有动过）。
+ */
+export function compactRunningContext(
+  messages: Message[],
+  opts: RunningContextOptions
+): { messages: Message[]; tokensBefore: number; tokensAfter: number; droppedGroups: number; truncatedTools: number } {
+  const {
+    maxTokens,
+    keepRecentRounds = 3,
+    preserveHeadCount = 2,
+    oldToolMaxChars = 1200,
+    recentToolMaxChars = 8000,
+  } = opts;
+
+  const tokensBefore = estimateMessagesTokens(messages);
+  const noop = { messages, tokensBefore, tokensAfter: tokensBefore, droppedGroups: 0, truncatedTools: 0 };
+  if (!messages || messages.length === 0 || tokensBefore <= maxTokens) return noop;
+
+  // system 永远保留，且不参与分组
+  const hasSystem = messages[0]?.role === 'system';
+  const systemMsgs = hasSystem ? [messages[0]] : [];
+  const groups = groupMessagesForTrimming(messages, hasSystem ? 1 : 0);
+
+  // 最近 keepRecentRounds 组 = 原文区，其余 = 老区
+  const recentCount = Math.max(0, keepRecentRounds);
+  const splitAt = Math.max(0, groups.length - recentCount);
+
+  // Step 1: 截断老轮次的 tool 结果
+  let truncatedTools = 0;
+  const shrunk: Message[][] = groups.map((g, gi) => {
+    const limit = gi >= splitAt ? recentToolMaxChars : oldToolMaxChars;
+    return g.map((m) => {
+      if (m.role !== 'tool') return m;
+      const raw = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
+      if (raw.length <= limit) return m;
+      truncatedTools++;
+      return truncateToolContent(m, limit);
+    });
+  });
+
+  // Step 2: 必保留组下标集合
+  //   - 头部 preserveHeadCount 组（用户意图锚点）
+  //   - 最后一条 user 问题所在组（否则模型不知道在答什么）
+  //   - 最近 recentCount 组
+  const mustKeep = new Set<number>();
+  for (let i = 0; i < Math.min(preserveHeadCount, shrunk.length); i++) mustKeep.add(i);
+  for (let i = splitAt; i < shrunk.length; i++) mustKeep.add(i);
+  for (let i = shrunk.length - 1; i >= 0; i--) {
+    if (shrunk[i].some((m) => m.role === 'user')) { mustKeep.add(i); break; }
+  }
+
+  const systemTokens = estimateMessagesTokens(systemMsgs);
+  const groupTokens = shrunk.map((g) => estimateMessagesTokens(g));
+  const sumKept = (keep: Set<number>) =>
+    systemTokens + [...keep].reduce((s, i) => s + groupTokens[i], 0);
+
+  // Step 3: 从最老的可丢弃组开始删，直到进预算
+  const kept = new Set<number>(mustKeep);
+  let droppedGroups = 0;
+  const droppable = shrunk
+    .map((_, i) => i)
+    .filter((i) => !mustKeep.has(i))
+    .sort((a, b) => a - b);
+  for (const i of droppable) {
+    if (sumKept(kept) <= maxTokens) break;
+    kept.delete(i);
+    droppedGroups++;
+  }
+
+  const out = [...systemMsgs, ...[...kept].sort((a, b) => a - b).flatMap((i) => shrunk[i])];
+  // 兜底：万一有组间引用没配对干净
+  let finalResult = filterOrphanToolCalls(out);
+
+  // Step 4: 删无可删还是超预算（必保留组自己就装不下）→ 逐级加码压缩。
+  // 分级而不是一刀切到 400：最近一轮工具输出往往是模型决定下一步动作的
+  // 唯一依据，砍太狠等于让它失忆瞎猜（实测会退化成「反复读同一个文件」）。
+  // 只压 tool：assistant 的 tool_calls.arguments 必须保持合法 JSON，
+  // 截断它会触发上游 400（实测 "tool call result does not follow tool call"）。
+  let tokensAfter = estimateMessagesTokens(finalResult);
+  if (tokensAfter > maxTokens) {
+    // [老轮次上限, 最近轮次上限]，从宽松到激进，压到进预算为止
+    const ladder: Array<[number, number]> = [[400, 3000], [400, 1000], [300, 400]];
+    for (const [oldLimit, recentLimit] of ladder) {
+      if (tokensAfter <= maxTokens) break;
+      const tailFrom = Math.max(0, finalResult.length - (keepRecentRounds * 2 + 1));
+      finalResult = finalResult.map((m, idx) => {
+        if (m.role !== 'tool') return m;
+        const limit = idx >= tailFrom ? recentLimit : oldLimit;
+        const raw = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
+        if (raw.length <= limit) return m;
+        truncatedTools++;
+        return truncateToolContent(m, limit);
+      });
+      finalResult = filterOrphanToolCalls(finalResult);
+      tokensAfter = estimateMessagesTokens(finalResult);
+    }
+    console.warn(
+      `[compactRunningContext] 必保留组超预算 → 逐级压缩工具结果，现 ~${tokensAfter} tokens` +
+      (tokensAfter > maxTokens ? `（仍超 ${maxTokens}，已压到极限）` : '')
+    );
+  }
+
+  console.log(
+    `[compactRunningContext] ${messages.length} → ${finalResult.length} 条, ` +
+    `~${tokensBefore} → ~${tokensAfter} tokens (预算 ${maxTokens}, ` +
+    `截断 ${truncatedTools} 个工具结果, 丢弃 ${droppedGroups} 个工具轮次)`
+  );
+
+  return { messages: finalResult, tokensBefore, tokensAfter, droppedGroups, truncatedTools };
 }
 
 /** 清理消息中的 @AgentName 提及 */

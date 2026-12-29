@@ -9,6 +9,7 @@
  * - 最近事件时间线
  */
 
+import { apiUrl } from '../../lib/api';
 import { useState, useEffect, useCallback } from 'react';
 import {
   Activity, Zap, Lock, Clock, Bot, MessageSquare,
@@ -82,7 +83,7 @@ export function RuntimeStatusPanel({ projectId, projectName }: RuntimeStatusPane
   const fetchStatus = useCallback(async () => {
     try {
       setError(null);
-      const res = await fetch(`http://localhost:3001/api/v1/projects/${projectId}/status`);
+      const res = await fetch(apiUrl(`/api/v1/projects/${projectId}/status`));
       if (!res.ok) throw new Error('获取状态失败');
       const data = await res.json();
       setStatus(data.runtime || data);
