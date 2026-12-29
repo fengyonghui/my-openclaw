@@ -42,9 +42,17 @@ try {
 
 Write-Host ""
 
+# Resolve project root.
+#   Layout A (repo):    <root>\scripts\start-windows.ps1  -> project root = <root>
+#   Layout B (release): <pkg>\start-windows.ps1            -> project root = <pkg>
+# In the release package backend/ is a sibling of this script, while in the
+# repo backend/ is a sibling of scripts/. Probe backend/ to tell them apart.
+$projectRoot = $PSScriptRoot
+if (-not (Test-Path (Join-Path $projectRoot "backend\package.json"))) {
+    $projectRoot = Split-Path -Parent $PSScriptRoot
+}
+
 # Install dependencies if node_modules is missing
-# backend/ 与 scripts/ 是同级目录，因此用 PSScriptRoot 的父目录作为项目根目录
-$projectRoot = Split-Path -Parent $PSScriptRoot
 $backendModules = Join-Path $projectRoot "backend\node_modules"
 if (-not (Test-Path $backendModules)) {
     Write-Host "[INFO] Installing backend dependencies..." -ForegroundColor Yellow

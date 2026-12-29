@@ -43,17 +43,18 @@ cp scripts/start-windows.ps1 "$OUTPUT/"
 cp scripts/start-linux.sh "$OUTPUT/"
 chmod +x "$OUTPUT/start-linux.sh"
 
-# Substitute %VERSION% placeholder in startup scripts
-sed -i "s/%VERSION%/${VERSION#v}/g" "$OUTPUT/start-windows.cmd" "$OUTPUT/start-windows.ps1" "$OUTPUT/start-linux.sh"
-
-# Ensure the .cmd script has CRLF line endings (sed strips \r; cmd.exe needs CRLF)
-sed -i 's/$/\r/' "$OUTPUT/start-windows.cmd"
+# Normalize startup scripts: substitute %VERSION% and fix line endings.
+# Uses a Node helper instead of sed because GNU sed's CRLF handling differs
+# across platforms (some keep \r, some strip it) and `sed 's/$/\r/'` can even
+# produce \r\r\n. cmd.exe/powershell need CRLF; the linux script needs LF.
+node scripts/normalize-eol.cjs crlf "${VERSION#v}" "$OUTPUT/start-windows.cmd" "$OUTPUT/start-windows.ps1"
+node scripts/normalize-eol.cjs lf "${VERSION#v}" "$OUTPUT/start-linux.sh"
 
 # Create a clean root package.json
 cat > "$OUTPUT/package.json" << EOF
 {
   "name": "my-openclaw",
-  "version": "${VERSION}",
+  "version": "${VERSION#v}",
   "private": true,
   "type": "module",
   "description": "AI coding agent with project isolation and team collaboration",

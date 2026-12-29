@@ -1,3 +1,44 @@
+## Release v0.3.36
+
+### ✨ Features
+- **启动端口可配置（默认 3001）** — 端口优先级统一为
+  `命令行参数 > PORT > OPENCLAW_PORT > 默认 3001`
+  - `npm start -- --port 4000` / `--port=4000` / `-p 4000`
+  - `npm run dev -- --port 4000 --ui-port 4300`
+  - `scripts/start-windows.cmd 3002`、`scripts/start-windows.ps1 3002`、`./scripts/start-linux.sh 3002`
+  - 新增 `backend/src/config/port.ts`，同时支持 `--host` / `HOST` / `OPENCLAW_HOST`
+  - 非法端口（0、非数字、越界）统一回退 3001 并给出 WARN 提示
+- **前端统一走 `apiUrl()`** — 移除 16 处硬编码 `http://localhost:3001`，
+  生产模式下前后端同源走相对路径 `/api`，不再随端口变化而失效
+
+### 🔧 Fixes
+- **上下文预算按模型真实窗口计算** — 不再按 `maxTokens*4` 估算，
+  改用模型的 `contextWindow`（缺省 128000），模型切换时重新计算
+- **工具轮次封顶** — 单模型 40 轮、全模型链 60 轮，防止模型循环空转烧 Token
+- **回灌上下文时剥离思考原文** — Think 内容不再挤占上下文预算
+- **跳过处于限流冷却期的备用模型** — 避免切换到同样被限流的模型
+
+### 📦 Release / 打包
+- **发布包启动脚本目录解析修复** — 脚本复制到发布包根目录后，
+  `backend/` 与脚本同级（仓库中则与 `scripts/` 同级）；
+  启动脚本改为探测 `backend/package.json` 自动适配两种布局
+- **Windows CMD 启动脚本修复** — 优先定位真实 `node.exe`
+  （`where node` 可能命中 yarn 的 `node.cmd` 包装，未加 `call` 会导致脚本提前退出），
+  统一改用 `call npm start`
+- **三平台启动脚本换行格式归位** — CMD / PS1 为 CRLF，Linux 脚本为 LF
+- **版本号三处同步** — 根目录 / backend / ui 的 package.json 统一为 0.3.36
+
+### 🧪 Testing
+- 端口配置单元测试 15 项
+- ModelResponseHelper 单元测试 18 项
+- 上下文压缩单元测试 17 项
+- Think-only 响应单元测试 16 项
+- Windows 启动脚本端口矩阵验证（3002 / 4000 / 65535 / 0 / 非数字 / 越界 / 负数 / 空值）
+
+### 📊 Summary
+- **4** commits since v0.3.35
+- Focus: 可配置启动端口、前端 API 地址去硬编码、上下文预算准确性、发布包启动脚本可用性
+
 ## Release v0.3.35
 
 ### 🔧 Fixes

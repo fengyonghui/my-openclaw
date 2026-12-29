@@ -31,8 +31,15 @@ echo [OK] Node.js version:
 "%NODE_EXE%" --version
 echo.
 
-REM Resolve project root (parent directory of the scripts folder)
-for %%I in ("%~dp0..") do set "PROJECT_ROOT=%%~fI"
+REM Resolve project root.
+REM   Layout A (repo):    <root>\scripts\start-windows.cmd  -> project root = <root>
+REM   Layout B (release): <pkg>\start-windows.cmd            -> project root = <pkg>
+REM In the release package backend/ is a sibling of this script, while in the
+REM repo backend/ is a sibling of scripts/. Probe backend/ to tell them apart.
+set "PROJECT_ROOT=%~dp0"
+if not exist "%PROJECT_ROOT%backend\package.json" (
+    for %%I in ("%~dp0..") do set "PROJECT_ROOT=%%~fI"
+)
 
 REM Install dependencies if node_modules is missing
 if not exist "%PROJECT_ROOT%\backend\node_modules" (

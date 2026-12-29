@@ -4,9 +4,16 @@
 # 运行: chmod +x start-linux.sh && ./start-linux.sh
 # ============================================
 
-# 项目根目录 = 脚本所在目录的父目录
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# 项目根目录解析（兼容两种布局）：
+#   仓库布局： <root>/scripts/start-linux.sh  -> 项目根 = <root>
+#   发布布局： <pkg>/start-linux.sh            -> 项目根 = <pkg>
+# 发布包中 backend/ 与脚本同级，仓库中 backend/ 与 scripts/ 同级。
+if [ -f "$SCRIPT_DIR/backend/package.json" ]; then
+    PROJECT_ROOT="$SCRIPT_DIR"
+else
+    PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+fi
 
 echo "============================================"
 echo "  my-openclaw Startup Script (Linux/WSL)"
