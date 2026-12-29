@@ -26,6 +26,39 @@ npm start --prefix backend
 
 Then open [http://localhost:3001](http://localhost:3001) in your browser.
 
+### 指定端口（默认 3001）
+
+启动端口可以通过命令行参数或环境变量指定，优先级：**命令行 > 环境变量 > 默认 3001**。
+
+```bash
+# 生产模式（根目录 npm start / backend npm start 均支持）
+npm start -- --port 4000          # 后端监听 4000
+npm start -- --port=4000
+npm start -- -p 4000
+PORT=4000 npm start                # 环境变量方式
+
+# 开发模式（同时启动 backend + ui）
+npm run dev -- --port 4000                     # backend 4000 / ui 5173
+npm run dev -- --port 4000 --ui-port 4300      # backend 4000 / ui 4300
+
+# 后端独立启动
+cd backend && npm start -- --port 4000
+
+# 一键启动脚本同样支持端口参数
+scripts/start-windows.cmd 4000
+scripts/start-windows.ps1 4000
+scripts/start-windows.ps1 -Port 4000
+./scripts/start-linux.sh 4000
+```
+
+也支持 `OPENCLAW_PORT` 环境变量（`PORT` 优先于 `OPENCLAW_PORT`）：
+
+```bash
+OPENCLAW_PORT=4000 npm start
+```
+
+非法端口（非数字或超出 1-65535）会打印 `[WARN]` 并回退到 3001。
+
 ### Development
 
 ```bash

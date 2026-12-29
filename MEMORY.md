@@ -1,6 +1,6 @@
 # My-OpenClaw 项目记忆
 
-> 最后更新：2026-11-16
+> 最后更新：2026-12-22
 
 ## 项目概述
 
@@ -371,6 +371,75 @@
       tree 恢复到项目 data/chats/
     - **教训**：「重发」和「删除」对 fromMessageId 的语义天然相反（保留 vs 含本条删除），
       共享同一个截断函数必炸 —— 语义不同的操作必须各自有明确命名的函数
+26. ✅ 推理模型输出预算被 reasoning 吃光 → 正文为空被当成功，「回复中断」→ 已修复（2026-12-22）
+    - **现象**：HTTP 200 但 `message.content` 为空，`finish_reason=length`，
+      `usage.completion_tokens_details.reasoning_tokens = 4096/4096`（MiniMax-M4 直连
+      api.minimaxi.com；实测加大 max_tokens 到 16384 无效，模型只会推理更久）。
+      非审核拦截（`output_sensitive=false`）。走代理的 M3 由代理把推理折进 content，不会空
+    - **根因**：`chats.ts` 用 `message.content || ''` 判成功 → 空字符串也 `success=true`，
+      既不触发模型切换链，又因空回复不落库 → 对话状态不前进 → 「重发」重放同一份上下文
+      → 必然复现同样的空回复（同一 messageId 连发 3 次、结果相同）
+    - **修复**：新增 `chats/ModelResponseHelper.ts`——空正文且有 reasoning 时用
+      `requestFinalConclusion` 续写（带思考作 assistant 上下文、**不传 tools** 防再陷工具循环），
+      续写也失败则 `buildDegradedAnswer` 降级；空正文且无 reasoning 才抛错走切换链；
+      空响应兜底与「彻底失败」两条消息都改为**落库**
+    - **同批修复**：① 用户中止被当成模型故障重试（136 条 `[Model Fail]` 里 107 条是 aborted），
+      改为识别 AbortError 立即跳出整条链；② `chats.ts` 历史预算写死 `100`
+      （2026-09-09 模块化迁移的回归，迁移前是 `getModelContextWindow - sysPromptTokens - 4K`）
+      → 恢复动态预算；③ 备用模型改用 `selectAvailableModel` 跳过 429 冷却期
+      （原先永远取 db.json 前两个）；④ `/resend` 接收并采用请求体 `content`/`attachments`
+      （原先完全忽略，存储里文本为空时就是拿空消息跑 LLM）；
+      ⑤ `stripThinkingFromHistory` 在 LLM 请求边界剥离 assistant 历史里的 `<think>`
+      （实测 146,878 → 657 字符）
+    - **验证**：`tests/unit/model-response-helper.test.ts` 18 用例 +
+      `tmp/e2e-llm-interrupt.py` 9 项端到端（桩模型走真实 HTTP/SSE）全通过
+    - **教训**：「HTTP 200 + choices 存在」仍不等于成功 —— content / tool_calls
+      至少一项非空必须显式校验；且**空回复必须落库**，否则重发会永远停在同一状态
+27. ✅ 正文判空漏算 think 块 + 工具循环不裁上下文 → 「回复中断」+ 上下文超限 → 已修复（2026-12-25）
+    - **现象**：chat 1798201707943 / req-27 耗时 526 秒，最终响应 16443 字符里
+      16441 是思考块、正文只剩 2 个空白字符；前端把整段思考当正文渲染，看不到结论。
+      同一条请求里主模型先连续 3 次报 `context window exceeds limit (2013)`
+    - **根因（4 个，叠加）**：
+      ① `chats.ts` 判空用 `!rawContent.trim()`，但走 glue proxy 的 MiniMax-M3
+        把推理折进 `content`（`reasoning_content` 为空），思考块非空 → 当成成功落库。
+        `stripThinkTags` 当时**只 import 未调用**（死导入）
+      ② `buildHistoryMessages` / `pruneContext` 只在**进工具循环前**跑一次，
+        循环里 `finalMessages` 只 push 不裁 → messages 40 → 127 → 上游打回超限；
+        且每轮把上万字思考原文回灌，模型「接着上次想」→ 再次烧光输出预算
+      ③ `while (guard++ < 8)` 的 `guard` 声明在外层 while **里面**：内层跑满后正常退出
+        （不抛异常 → `modelRetryCount` 不自增）→ 外层条件仍成立 → guard 归零重来，
+        **封顶完全失效**（实测 37 次模型调用 / 51 次工具执行）
+      ④ 前端 `message-renderer.tsx` 的 `END_THINK` 写成 `'[/think]'`（方括号），
+        模型吐的是 `` → `lastIndexOf` 恒为 -1 → think 永不折叠
+    - **关键实测数据**（`getModelContextWindow` 的 `maxTokens*4` 估算不可信）：
+      | 模型 | 真实 prompt 上限 | 估算值 | 偏差 |
+      |---|---|---|---|
+      | MiniMax-M2.5-highspeed | 197,688 通过 / 199,722 被拒 → 配 196608 | 16384 | 小 12 倍 |
+      | MiniMax-M3 | 388,771 通过 → 配 385000 | 16384 | 小 24 倍 |
+      标定 chars/token ≈ 3.95（英文）；`(2013)` 是 MiniMax **错误码**不是 token 数
+    - **修复**：
+      ① `ModelResponseHelper` 新增 `extractThinkContent` / `requestSummaryWithoutTools`；
+        判空改成 `stripThinkTags(rawContent)`，思考来源 `reasoning_content || content 内的块`
+      ② `ChatMessageBuilder` 新增 `compactRunningContext`：按**工具轮次分组**裁剪
+        （assistant+其 tool 结果同生共死，避免孤儿触发 400）、只截 tool 不截
+        `tool_calls.arguments`、system/头部/最后一条 user 必留；每轮工具后 + 切模型后各压一次
+      ③ `guard` → 跨重试累计的 `toolRounds`（单模型 40 / 整链 60），打满走
+        `requestSummaryWithoutTools` 收尾而不是静默结束
+      ④ token 估算改 CJK 感知（汉字按 1 token，原 chars/4 低估 4 倍），
+        并补算 assistant 带 tool_calls 时被漏掉的 `content`
+      ⑤ 上下文预算扣掉 `toolsTokens` + `maxTokens`，切模型按新窗口重算；
+        模型配置新增 `contextWindow`（后端类型 + db.json + 模型管理页表单）
+      ⑥ 超限报错不再原样重试：捕获 `context window` 关键字后先把上下文砍半再重试
+      ⑦ 前端 `END_THINK`/`START_THINK` 收敛到 `think-content.ts` 的 `parseThinkContent`
+    - **验证**：`tests/unit/think-only-response.test.ts` 16 用例 +
+      `tests/unit/running-context-compaction.test.ts` 14 用例（含「任意预算下 tool_call
+      配对不变量」参数化用例）；用线上真实那条 16443 字响应跑新判据确认识别为空正文
+    - **教训**：
+      - 「正文是否为空」必须以**剥离思考块之后**的长度为准，`content` 非空 ≠ 有正文
+      - 循环内的上下文必须**每轮**重新裁剪，进循环前算一次预算等于没算
+      - 循环守卫计数器必须声明在**封顶作用域之外**，否则每次重试归零＝没有上限
+      - 上游窗口不能由输出预算反推，要实测并写进配置
+      - 探测上游真实上限会**烧 Token Plan 额度**（本次把 MiniMax 套餐打到 2056/2067 上限）
 
 ## Agent 角色
 - `architect_agent.md` - 系统架构师

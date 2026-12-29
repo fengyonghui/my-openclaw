@@ -39,3 +39,9 @@ backend/dev.log
 
 # yarn 错误日志（yarn install 失败时产生）
 *-error.log
+
+# 临时测试目录（端口验证脚本、启动日志等）
+tmp/
+
+# 发布包密钥副本（不应进版本控制）
+my-openclaw-*-dist_key.zip
