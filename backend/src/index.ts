@@ -1,7 +1,8 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
-import { join } from 'path';
+import { join, resolve } from 'path';
+import { existsSync } from 'fs';
 import { ProjectRoutes } from './routes/projects.js';
 import { AgentRoutes } from './routes/agents.js';
 import { ChatRoutes } from './routes/chats.js';
@@ -19,6 +20,13 @@ import { VersionRoutes } from './routes/version.js';
 import { bootstrapSystemCommands } from './services/systemBootstrap.js';
 import { restoreHeartbeats } from './services/HeartbeatService.js';
 import { DataSyncService } from './services/DataSyncService.js';
+import { resolvePort, resolveHost, localUrl } from './config/port.js';
+
+// --- Port / Host Configuration ---
+// 优先级：命令行参数 --port/-p > 环境变量 PORT/OPENCLAW_PORT > 默认 3001
+// 主机：命令行参数 --host > 环境变量 HOST/OPENCLAW_HOST > 默认 0.0.0.0
+export const PORT = resolvePort();
+export const HOST = resolveHost();
 
 // bodyLimit 50 MiB — 修复用户带附件提交后被 fastify 默认 1 MiB 限制打回 413 的问题
 // 背景：前端 send 端点把附件 base64 (dataUrl) 直接塞 JSON body，base64 比 binary 大 33%
@@ -85,9 +93,9 @@ try {
 
   // 恢复所有心跳调度
   await restoreHeartbeats();
-  
-  await fastify.listen({ port: 3001, host: '0.0.0.0' });
-  console.log(`🚀 OpenClaw Backend + Frontend running on http://localhost:3001`);
+
+  await fastify.listen({ port: PORT, host: HOST });
+  console.log(`🚀 OpenClaw Backend + Frontend running on ${localUrl(PORT, HOST)}`);
 } catch (err) {
   fastify.log.error(err);
   process.exit(1);

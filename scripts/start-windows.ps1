@@ -1,9 +1,28 @@
 # ============================================
 # my-openclaw - Windows Startup Script (PowerShell)
 # Right-click "Run with PowerShell" or double-click
+#
+# Usage:
+#   .\start-windows.ps1              # default port 3001
+#   .\start-windows.ps1 4000         # port 4000
+#   .\start-windows.ps1 -Port 4000   # port 4000
 # ============================================
 
+param(
+    [Parameter(Position = 0)]
+    [int]$Port = 0,
+    [switch]$Help
+)
+
 $ErrorActionPreference = "Stop"
+
+if ($Help) {
+    Write-Host "Usage:"
+    Write-Host "  .\start-windows.ps1             # default port 3001"
+    Write-Host "  .\start-windows.ps1 4000        # port 4000"
+    Write-Host "  .\start-windows.ps1 -Port 4000  # port 4000"
+    exit 0
+}
 
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "  my-openclaw Startup Script" -ForegroundColor Cyan
@@ -24,18 +43,39 @@ try {
 Write-Host ""
 
 # Install dependencies if node_modules is missing
-$backendModules = Join-Path $PSScriptRoot "backend\node_modules"
+# backend/ 与 scripts/ 是同级目录，因此用 PSScriptRoot 的父目录作为项目根目录
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$backendModules = Join-Path $projectRoot "backend\node_modules"
 if (-not (Test-Path $backendModules)) {
     Write-Host "[INFO] Installing backend dependencies..." -ForegroundColor Yellow
-    Set-Location (Join-Path $PSScriptRoot "backend")
+    Set-Location (Join-Path $projectRoot "backend")
     npm install --registry https://registry.npmjs.org/
-    Set-Location $PSScriptRoot
+    Set-Location $projectRoot
     Write-Host ""
 }
 
-# Start backend
-Write-Host "[INFO] Starting server on http://localhost:3001" -ForegroundColor Green
+# Resolve port
+# Priority: CLI argument (-Port / positional) > env PORT > env OPENCLAW_PORT > default 3001
+$AppPort = $Port
+if ($AppPort -eq 0) {
+    $parsed = 0
+    if ($env:PORT -and [int]::TryParse($env:PORT, [ref]$parsed) -and $parsed -gt 0) {
+        $AppPort = $parsed
+    } elseif ($env:OPENCLAW_PORT -and [int]::TryParse($env:OPENCLAW_PORT, [ref]$parsed) -and $parsed -gt 0) {
+        $AppPort = $parsed
+    } else {
+        $AppPort = 3001
+    }
+}
+if ($AppPort -lt 1 -or $AppPort -gt 65535) {
+    Write-Host "[WARN] Invalid port $AppPort, falling back to 3001" -ForegroundColor Yellow
+    $AppPort = 3001
+}
+
+Write-Host "[INFO] Starting server on http://localhost:$AppPort" -ForegroundColor Green
 Write-Host "        Press Ctrl+C to stop" -ForegroundColor Yellow
 Write-Host ""
-Set-Location (Join-Path $PSScriptRoot "backend")
-npm start
+$env:PORT = "$AppPort"
+$env:OPENCLAW_PORT = "$AppPort"
+Set-Location (Join-Path $projectRoot "backend")
+npm start -- --port $AppPort

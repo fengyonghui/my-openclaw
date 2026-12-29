@@ -4,6 +4,7 @@
  */
 
 import { getSystemCommands, getSystemInfo } from './SystemCommands.js';
+import { localUrl, resolvePort } from '../config/port.js';
 
 interface CommandSet {
   platform: string;
@@ -39,7 +40,9 @@ export function bootstrapSystemCommands(): CommandSet {
   console.log(`   Platform: ${sysInfo.platformName} (${sysInfo.platform})`);
   console.log(`   Shell: ${sysInfo.shell} (${sysInfo.shellPath})`);
   console.log(`   Login Shell: ${sysInfo.loginShell || 'N/A'}`);
-  console.log(`   API: GET http://localhost:3001/api/tools/commands`);
+  // 端口与 index.ts 保持一致：命令行 --port/-p > 环境变量 PORT/OPENCLAW_PORT > 默认 3001
+  const port = resolvePort();
+  console.log(`   API: GET ${localUrl(port, 'localhost')}/api/tools/commands`);
   console.log('═'.repeat(60));
   console.log('');
 
