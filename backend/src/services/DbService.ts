@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUILTIN_FILE_IO_SKILL, BUILTIN_INLINE_PYTHON_SKILL, BUILTIN_SHELL_CMD_SKILL } from './BuiltinSkills.js';
+import { DEFAULT_MAX_TOKENS } from './OutputBudget.js';
 
 // __dirname 等价：相对源文件定位，不依赖 process.cwd()
 // （进程可能从任何目录启动 — 用 cwd 会读到错误文件导致数据丢失）
@@ -433,7 +434,7 @@ export class DbService {
 
   static async addGlobalModel(config: ModelConfig) {
     const db = await this.load();
-    const newModel = { ...config, id: config.id || config.modelId || Date.now().toString(), temperature: config.temperature ?? 0.7, maxTokens: config.maxTokens ?? 4096 };
+    const newModel = { ...config, id: config.id || config.modelId || Date.now().toString(), temperature: config.temperature ?? 0.7, maxTokens: config.maxTokens ?? DEFAULT_MAX_TOKENS };
     db.availableModels.push(newModel);
     await this.save();
     return db.availableModels;

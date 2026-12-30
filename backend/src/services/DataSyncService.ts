@@ -13,6 +13,7 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
+import { DEFAULT_MAX_TOKENS } from './OutputBudget.js';
 import { join } from 'node:path';
 import { DbService } from '../services/DbService.js';
 
@@ -236,7 +237,7 @@ export class DataSyncService {
         apiKey,
         modelId: 'MiniMax-M3',
         temperature: 0.7,
-        maxTokens: 8192
+        maxTokens: DEFAULT_MAX_TOKENS
       }];
       await DbService.save();
       console.log('  ✅ 添加默认模型: MiniMax-M3');

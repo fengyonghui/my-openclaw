@@ -6,6 +6,7 @@
 
 import * as mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
+import { resolveMaxTokens } from './OutputBudget.js';
 import { spawn } from 'child_process';
 import * as path from 'path';
 import * as os from 'os';
@@ -488,7 +489,10 @@ async function callVisionOcr(base64Data: string, mimeType: string, fileName: str
       ]
     }],
     temperature: 0.3,
-    max_tokens: 4096
+    // ★ 统一输出预算（2026-12-29）：OCR 要「完整输出」图片文字，
+    //   固定 4096 遇到推理模型（MiniMax-M3）会被思考块吃光 → 正文被截断。
+    //   kind='main' 让推理模型拿到 16384，普通模型按配置值。
+    max_tokens: resolveMaxTokens({ modelId: 'MiniMax-M3', kind: 'main' })
   });
 
   const controller = new AbortController();

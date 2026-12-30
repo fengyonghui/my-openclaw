@@ -10,6 +10,12 @@ interface SSEHandlers {
   onAgentEnd: (agentName: string, assistantId: string) => void;
   onAgentError: (agentName: string, error: string, assistantId: string) => void;
   onToolResult: (data: any, assistantId: string) => Promise<void>;
+  // 任务被工具轮次预算腰斩时的显式通知（后端 chats.ts 推送 budget_stop）
+  onBudgetStop: (data: { reason: string; rounds: number; cap: number; message: string }, assistantId: string) => void;
+  // 主协调器状态（后端 chats.ts 推送 supervisor_status）
+  //   phase='auto_resume'  → 自动续跑，SSE 保持连接，任务仍在执行
+  //   phase='interrupted'  → 协调器中断，给出准确原因
+  onSupervisorStatus: (data: { phase: string; reason: string; segment?: number; rounds?: number; totalRounds?: number; elapsedMs?: number; message: string }, assistantId: string) => void;
   onError: (err: any, assistantId: string) => void;
   onDone: () => void;
 }
@@ -25,6 +31,11 @@ async function processSSEStream(
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let partialLine = '';
+  // ★ 新后端在中断时同时推送 supervisor_status(interrupted) 与 budget_stop，
+  //   两者文案不同但语义重复 → 前端会显示两条通知。
+  //   用这个标记只展示一次：优先 supervisor_status（原因更准确），
+  //   若只收到 budget_stop（旧后端）才回退展示它。
+  let supervisorNotified = false;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -51,6 +62,22 @@ async function processSSEStream(
         if (data.type === 'agent_end' || data.type === 'agent_result') handlers.onAgentEnd(data.agentName, assistantId);
         if (data.type === 'agent_error') handlers.onAgentError(data.agentName, data.error, assistantId);
         if (data.type === 'tool_result') await handlers.onToolResult(data, assistantId);
+        // 任务被腰斩：旧实现前端完全不监听 → 用户拿到一份基于不完整上下文的总结，
+        // 完全察觉不到任务没做完（这正是「LLM 停止响应」主观感受的核心来源）。
+        if (data.type === 'budget_stop' && !supervisorNotified) handlers.onBudgetStop(data, assistantId);
+        // 主协调器状态：
+        //   auto_resume → 任务仍在执行，自动延长了执行段（界面不应表现为"停止"）
+        //   interrupted  → 协调器主动中断，给出准确原因（打转/上下文/预算/时间）
+        // 两种情况都走 notifications 通道展示，不污染最终正文。
+        // 后端在真正中断时还会把提示拼进正文并落库，所以刷新后依然可见。
+        if (data.type === 'supervisor_status') {
+          supervisorNotified = true;
+          handlers.onSupervisorStatus(data, assistantId);
+        }
+        // 模型切换提示（配额/鉴权/限流）：后端在这三类错误下会立即切模型，
+        // 旧实现不监听 → 用户只看到界面静止，等完 42s 才看到「所有模型均不可用」。
+        // 复用 onInfo 走 notifications 通道展示，不污染正文。
+        if (data.type === 'rate_limit' && data.message) handlers.onInfo(data.message, assistantId);
       } catch (e) { /* ignore parse errors */ }
     }
   }
@@ -192,6 +219,24 @@ export function useChatActions(deps: ChatActionsDeps) {
         onInfo: (info, aid) => {
           setMessagesLocal(prev => prev.map(m => m.id === aid ? { ...m, notifications: [...(m.notifications || []), info] } : m));
         },
+        onBudgetStop: (data, aid) => {
+          // 后端已把腰斩提示拼进正文（持久化到 DB），这里只解决**即时可见性**：
+          // 收尾总结要再跑一次模型调用（实测数十秒），期间界面完全静止，
+          // 主观感受就是「LLM 停止响应」。
+          // notifications 是临时字段，onDone 的 initData 全量同步会抹掉它，
+          // 因此不会与正文里的持久化提示长期重复。
+          setMessagesLocal(prev => prev.map(m => m.id === aid
+            ? { ...m, notifications: [...(m.notifications || []), data.message] }
+            : m));
+        },
+        onSupervisorStatus: (data, aid) => {
+          // 主协调器接管后的状态提示。
+          // auto_resume：任务仍在推进 → 明确告诉用户"没停"，消除"LLM 停止响应"的错觉。
+          // interrupted：协调器中断 → 显示准确原因，而不是笼统的"轮次达上限"。
+          setMessagesLocal(prev => prev.map(m => m.id === aid
+            ? { ...m, notifications: [...(m.notifications || []), data.message] }
+            : m));
+        },
         onStatus: (status, aid) => {
           setMessagesLocal(prev => prev.map(m => m.id === aid ? { ...m, status } : m));
         },
@@ -275,6 +320,24 @@ export function useChatActions(deps: ChatActionsDeps) {
         },
         onInfo: (info, aid) => {
           setMessagesLocal(prev => prev.map(m => m.id === aid ? { ...m, notifications: [...(m.notifications || []), info] } : m));
+        },
+        onBudgetStop: (data, aid) => {
+          // 后端已把腰斩提示拼进正文（持久化到 DB），这里只解决**即时可见性**：
+          // 收尾总结要再跑一次模型调用（实测数十秒），期间用户界面完全静止，
+          // 主观感受就是「LLM 停止响应」。
+          // notifications 是临时字段，onDone 的 initData 全量同步会抹掉它，
+          // 所以不会与正文里的持久化提示长期重复。
+          setMessagesLocal(prev => prev.map(m => m.id === aid
+            ? { ...m, notifications: [...(m.notifications || []), data.message] }
+            : m));
+        },
+        onSupervisorStatus: (data, aid) => {
+          // 主协调器接管后的状态提示。
+          // auto_resume：任务仍在推进 → 明确告诉用户"没停"，消除"LLM 停止响应"的错觉。
+          // interrupted：协调器中断 → 显示准确原因，而不是笼统的"轮次达上限"。
+          setMessagesLocal(prev => prev.map(m => m.id === aid
+            ? { ...m, notifications: [...(m.notifications || []), data.message] }
+            : m));
         },
         onStatus: (status, aid) => {
           setMessagesLocal(prev => prev.map(m => m.id === aid ? { ...m, status } : m));

@@ -1,6 +1,6 @@
 /**
  * Chat Routes - 聊天路由
- * 
+ *
  * 使用模块化设计，将功能拆分到多个子模块中
  */
 
@@ -11,11 +11,22 @@ import { buildToolList } from '../services/ToolDefinitions.js';
 import { parseApiError, setModelRateLimited, calculateBackoff, isModelRateLimited, selectAvailableModel } from '../services/RateLimitHandler.js';
 import { projectRuntimeManager } from '../services/ProjectRuntimeManager.js';
 import { parseAttachments, buildMessageWithAttachments } from '../services/FileParserService.js';
+import { resolveMaxTokens, describeBudget, applyReasoningEffort } from '../services/OutputBudget.js';
+import { resolveRoundBudget, RoundBudgetTracker, buildToolSignature } from '../services/ToolRoundBudget.js';
+import {
+  TaskSupervisor,
+  DEFAULT_SUPERVISOR_CONFIG,
+  resolveSupervisorConfigFromEnv,
+  resolveModelRequestTimeoutMs,
+  type SupervisorReason,
+} from '../services/TaskSupervisor.js';
+import { classifyModelError } from '../services/ModelErrorClassifier.js';
 import {
   stripThinkTags,
   extractThinkContent,
   buildDegradedAnswer,
   requestFinalConclusion,
+  requestContinueTruncated,
   requestSummaryWithoutTools,
 } from './chats/ModelResponseHelper.js';
 import {
@@ -52,14 +63,72 @@ import {
 } from './chats/index.js';
 
 /**
+ * 按中断原因生成**可执行的下一步建议**。
+ *
+ * 【为什么不能一律说「发送继续」】
+ * 旧的腰斩提示无论什么原因都是「可发送「继续」让模型接着做」。
+ * 但对下面几类原因，「继续」几乎必然复现同样的中断：
+ *   - stall：上下文完全一样，模型大概率重复同样的动作 → 再打转一次
+ *   - context：上下文已经接近窗口上限，再继续只会更快撑爆
+ *   - token_budget / time_budget：资源本来就不够，续跑只是换个地方失败
+ *   - total_cap：全局保险丝已到，再续跑也超不过硬上限
+ *
+ * 给错建议比不给建议更糟：用户照做 → 又停一次 → 信任归零。
+ * 所以这里按 reason 分类给建议。
+ */
+function buildResumeAdvice(
+  reason: SupervisorReason,
+  decision: { segment: number; autoContinues: number; elapsedMs: number; usage?: { totalTokens: number } }
+): string {
+  const elapsedSec = Math.round((decision.elapsedMs || 0) / 1000);
+  const tokens = decision.usage?.totalTokens ?? 0;
+
+  switch (reason) {
+    case 'stall':
+      return (
+        `建议：先确认目标是否需要调整（例如指定要改哪个文件、执行什么命令），` +
+        `再重新发起任务 —— 直接「继续」只会重复同样的动作。`
+      );
+    case 'context':
+      return (
+        `建议：把任务拆成更小的步骤，或新开一个会话从当前进度继续，` +
+        `避免单次会话上下文继续膨胀。`
+      );
+    case 'total_cap':
+      return (
+        `建议：本次任务已跑满 ${decision.segment} 个执行段 / ${elapsedSec}s。` +
+        `建议拆分成多个更聚焦的任务，或提高全局执行上限后重试。`
+      );
+    case 'time_budget':
+      return (
+        `建议：本次执行已用时 ${elapsedSec}s 达到时间上限。` +
+        `建议把任务拆小后分批执行。`
+      );
+    case 'token_budget':
+      return (
+        `建议：本次执行累计消耗 ${tokens.toLocaleString()} tokens 达到资源上限。` +
+        `建议缩小任务范围，或提高 Token 预算后重试。`
+      );
+    case 'user_abort':
+      return `你已主动停止本次执行。`;
+    case 'cap':
+      return (
+        `已达到最大自动续跑次数（${decision.autoContinues} 次），` +
+        `可发送「继续」让模型接着做。`
+      );
+    default:
+      return `可发送「继续」让模型接着做。`;
+  }
+}
+
+/**
  * 共享 LLM 流式响应管道
  * - /send 在保存用户消息后调用
  * - /resend 在截断用户消息之后的回复后调用
  *
  * 假设：用户消息已在 DB 中（send 保存 / resend 截断后保留），
  * 调用方需自行设置 reply.raw 为 SSE 模式之前不要写入任何字节。
- */
-async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
+ */async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
   // 设置 SSE 响应头
   reply.raw.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   reply.raw.setHeader('Cache-Control', 'no-cache');
@@ -166,7 +235,7 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
     /** 某个模型的整包请求预算（finalMessages 含 system，不含 tools schema） */
     const budgetFor = (m: any) =>
       Math.max(
-        getModelContextWindow(m) - toolsTokens - (m.maxTokens || 8192) - 4_000,
+        getModelContextWindow(m) - toolsTokens - resolveMaxTokens({ model: m, kind: 'main', hasTools: tools.length > 0 }) - 8_000,
         4_000
       );
 
@@ -177,7 +246,7 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
     console.log(
       `[Context] 主模型=${primaryModel.name} ` +
       `window=${getModelContextWindow(primaryModel)} sysPromptTokens=${sysPromptTokens} ` +
-      `toolsTokens=${toolsTokens} maxTokens=${primaryModel.maxTokens || 8192} ` +
+      `toolsTokens=${toolsTokens} maxTokens=${resolveMaxTokens({ model: primaryModel, kind: 'main', hasTools: tools.length > 0 })} ` +
       `requestBudget=${requestBudgetInitial} historyBudget=${historyBudget}`
     );
 
@@ -216,23 +285,98 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
     let editFileStuckCount = 0;
     const EDIT_FILE_STUCK_THRESHOLD = 3;
 
-    // 工具轮次上限。
-    // MAX_TOOL_ROUNDS 是**单个模型**的上限，MAX_TOTAL_TOOL_ROUNDS 是**整条模型链**的上限
-    // —— 只有前者的话，3 个模型可以各跑满，等于没封顶。
+    // ── 工具轮次预算（2026-12-30：由硬编码 40 改为动态预算）──
     //
-    // 取值依据（2026-12-25 现场）：那条「分析 review_time 早 8 小时」的正常任务
-    // 实际用了 36 轮工具调用才得出结论，所以单模型上限必须 > 36；
-    // 而封顶前它是**没有上限**的（guard 每轮重置），可以一路跑到上下文炸。
-    const MAX_TOOL_ROUNDS = 40;
-    const MAX_TOTAL_TOOL_ROUNDS = 60;
+    // 【为什么必须改】dev.log 实证：10 次 SSE 会话里 7 次（70%）在模型请求数
+    // 正好等于 40 时停止，日志固定输出 `[Coord] 工具轮次达上限 (40/40)`。
+    // 旧注释自证 40 只是兜底 —— 取值依据是「2026-12-25 那条正常任务用了 36 轮」，
+    // 即单次观测样本 + 4 轮余量。任务复杂度一旦超过该样本就必然撞顶。
+    //
+    // 更严重的是撞顶后**静默**：走 requestSummaryWithoutTools() 收尾，
+    // 收尾成功时用户拿到一份基于不完整上下文的总结，完全察觉不到任务被腰斩
+    // —— 这正是「LLM 停止响应」主观感受的主要来源。
+    //
+    // 【现在】初始值按任务复杂度 + 模型窗口算；运行中有真实进展就放宽上限，
+    // 连续打转或上下文将爆则提前收尾。详见 ToolRoundBudget.ts。
+    const lastUserMessage = [...historyMessages]
+      .reverse()
+      .find((m: any) => m?.role === 'user');
+    const roundBudget = resolveRoundBudget({
+      contextWindow: getModelContextWindow(primaryModel),
+      promptTokens: sysPromptTokens + toolsTokens,
+      toolCount: tools.length,
+      userMessage: String(lastUserMessage?.content || ''),
+      historyCount: historyMessages.length,
+    });
+    console.log(`[Coord] 工具轮次预算: ${roundBudget.reason} | 全局上限 ${roundBudget.totalMax}`);
+    const MAX_TOTAL_TOOL_ROUNDS = roundBudget.totalMax;
     let totalToolRounds = 0;
+
+    // ════════════════════════════════════════════════════════════════
+    // ★ 主协调器（2026-12-30）
+    // 旧实现把「轮次上限」当**直接终止条件** → 撞顶即收尾 → 用户拿到
+    // 一份基于不完整上下文的总结，完全不知任务被腰斩。
+    // 现在：轮次上限降级为**协调器可决策的软边界**——
+    //   段上限 + 最近有真实进展 → 自动续跑（SSE 保持连接）
+    //   打转 / 上下文将满 / 资源预算耗尽 → 中断并明确说明原因
+    // ════════════════════════════════════════════════════════════════
+    const supervisorConfig = {
+      ...DEFAULT_SUPERVISOR_CONFIG,
+      // ★ 允许用环境变量覆盖（2026-12-30）：
+      //   线上要能即时调整预算；回归测试要能确定性地触发 total_cap /
+      //   time_budget / token_budget 三条中断路径。
+      ...resolveSupervisorConfigFromEnv(),
+      // 全局硬保险丝：至少不低于原有的整链上限。
+      //
+      // ★ BUG 修复（2026-12-30）：原式用 `Math.max(MAX_TOTAL_TOOL_ROUNDS,
+      //   Math.max(DEFAULT, env))` 合并 → 结果恒 ≥ 300 → **环境变量永远
+      //   无法调低保险丝**（设 3 也还是 300）。这让「确定性触发 total_cap」
+      //   的回归路径根本走不通，只能靠构造 300 轮任务。
+      // 现在改为：**显式设置环境变量时以环境变量为准**（允许调低），
+      // 未设置时才回退到「原有整链上限 / 默认值」的较大者。
+      maxTotalRounds: (() => {
+        const envValue = resolveSupervisorConfigFromEnv().maxTotalRounds;
+        const envRaw = process.env.OPENCLAW_SUPERVISOR_MAX_TOTAL_ROUNDS;
+        const envExplicit = envRaw !== undefined && String(envRaw).trim() !== '';
+        if (envExplicit) {
+          // 显式设置：允许调低，但设一个合理的下限（避免 0 轮直接卡死）
+          return Math.max(1, envValue);
+        }
+        return Math.max(
+          MAX_TOTAL_TOOL_ROUNDS,
+          DEFAULT_SUPERVISOR_CONFIG.maxTotalRounds
+        );
+      })(),
+    };
+    const supervisor = new TaskSupervisor(supervisorConfig);
+    // 单次模型请求超时（防止上游挂死导致协调器拿不回控制权）
+    const modelRequestTimeoutMs = resolveModelRequestTimeoutMs();
+    console.log(
+      `[Supervisor] 初始化: 最大自动续跑 ${supervisorConfig.maxAutoContinues} 次 | ` +
+      `全局保险丝 ${supervisorConfig.maxTotalRounds} 轮 | ` +
+      `时间预算 ${Math.round(supervisorConfig.timeBudgetMs / 1000)}s | ` +
+      `Token 预算 ${supervisorConfig.tokenBudget || '(关闭)'} | ` +
+      `单请求超时 ${Math.round(modelRequestTimeoutMs / 1000)}s`
+    );
+
+    // ★ 任务级轮次追踪器（2026-12-30）：提到模型循环之外，
+    //   保证切模型 / 自动续跑时指纹历史与打转计数都不丢。
+    const roundTracker = new RoundBudgetTracker(
+      roundBudget,
+      getModelContextWindow(primaryModel),
+      supervisorConfig.progressWindow
+    );
 
     for (const modelCfg of modelsToTry) {
       if (success) break;
 
       // 全局轮次已打满 → 不再开新模型（否则 3 个模型 × 30 轮 = 90 次调用）
-      if (totalToolRounds >= MAX_TOTAL_TOOL_ROUNDS) {
-        console.warn(`[Coord] 全局工具轮次已达上限 (${MAX_TOTAL_TOOL_ROUNDS})，跳过 ${modelCfg.name}`);
+      // ★ 统一用 supervisor.maxTotalRounds 作为全局预算**唯一真源**。
+      //   旧代码用 MAX_TOTAL_TOOL_ROUNDS，而循环条件用的是 supervisor.maxTotalRounds，
+      //   两套口径不一致 → 主模型按 supervisor 走、跳过模型却按旧的判，
+      //   会出现"全局已满但仍切模型"或反之。
+      if (totalToolRounds >= supervisor.maxTotalRounds) {
+        console.warn(`[Coord] 全局工具轮次已达上限 (${supervisor.maxTotalRounds})，跳过 ${modelCfg.name}`);
         break;
       }
 
@@ -278,21 +422,83 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
       // 外层条件 `modelRetryCount < 3 && !currentModelSuccess` 于是仍然成立
       // → 重新进入 → guard 又变回 0。结果就是**根本封顶不住**：
       // 实测单条请求跑了 37 次模型调用 / 51 次工具执行，messages 40 → 127，耗时 526 秒。
-      const roundCap = Math.min(MAX_TOOL_ROUNDS, MAX_TOTAL_TOOL_ROUNDS - totalToolRounds);
+      //
+      // 2026-12-30：roundCap 不再是常数。tracker 每轮根据进展信号放宽/收紧上限，
+      // 所以这里取「当前生效上限」而不是一次性算死。
+      //
+      // ★★★ BUG 修复（2026-12-30）：原式
+      //   Math.min(roundTracker.currentCap, MAX_TOTAL_TOOL_ROUNDS - totalToolRounds)
+      // 是**自指递减**的：totalToolRounds 每轮自增 → roundCap 被「全局剩余预算」
+      // 反向压缩 → 停止条件退化为 N >= G/2：
+      //   G=158 → 必在第 79 轮停（G=114 → 第 57 轮，即用户看到的「57/56」）
+      // 「57/56」这种分子>分母的提示就是这里算出来的，不是任务真的需要 57 轮。
+      // 现在：单模型段预算只由 tracker 决定，全局预算作为独立循环条件判断。
+      //
+      // ★ tracker 提到模型循环**之外**（任务级）：
+      //   切模型时若重建 tracker，已见指纹与打转计数会丢失 →
+      //   「切模型后同样的参数被当成新进展」→ 打转检测失效、
+      //   切模型后第一段的 hasRecentProgress 恒为 false → 误判 stall。
+      //   所以这里只更新窗口，不重建对象。
+      roundTracker.setContextWindow(getModelContextWindow(modelCfg));
+      let roundCap = roundTracker.currentCap;
       let toolRounds = 0;
+      let roundStopReason: string = 'cap';
+      // 🛡️ 动态预算提前收尾标记。
+      // 必须同时加进**内外两层** while 条件 —— 只 break 内层的话，
+      // 外层 `modelRetryCount < MAX_RETRIES && !currentModelSuccess` 仍成立
+      // → 重新进入 → 又是一轮新的工具循环，收尾永远轮不到
+      // （这正是注释里记录的历史 bug「根本封顶不住」的同一个坑）。
+      let shouldConclude = false;
 
-      while (modelRetryCount < MAX_RETRIES && !currentModelSuccess && toolRounds < roundCap) {
+      // ★ 外层 while 条件（2026-12-30）：
+      //   原来含 `toolRounds < roundCap` —— 自动续跑时 toolRounds 被重置为 0，
+      //   但若保留这个条件，段上限耗尽后 while 会直接退出，continue 也进不来，
+      //   自动续跑根本不会发生。段上限改由**内层** while 判断。
+      //   全局轮次保险丝改由 supervisor.maxTotalRounds 判断（与单模型预算彻底解耦）。
+      while (
+        modelRetryCount < MAX_RETRIES &&
+        !currentModelSuccess &&
+        !shouldConclude &&
+        !aborted &&
+        totalToolRounds < supervisor.maxTotalRounds
+      ) {
         try {
-          while (toolRounds < roundCap) {
+          // ★ 全局保险丝必须进**内层** while 条件（2026-12-30 修复）：
+          //   旧实现只在**外层** while 判断 `totalToolRounds < supervisor.maxTotalRounds`，
+          //   内层完全不知道全局预算 → 段上限 120 轮会把保险丝**穿透**：
+          //   实测把全局上限调成 3 轮，日志仍出现「全局 4/3 … 11/3」，
+          //   说明保险丝形同虚设，模型实际多跑了 8 轮。
+          //   现在内层每轮都检查，硬保险丝才是真的硬。
+          while (
+            toolRounds < roundCap &&
+            !shouldConclude &&
+            !aborted &&
+            totalToolRounds < supervisor.maxTotalRounds
+          ) {
             toolRounds++;
             totalToolRounds++;
             const reqBody: any = {
               model: modelCfg.modelId,
               messages: finalMessages,
               stream: false,
-              max_tokens: modelCfg.maxTokens || 8192,
+              // ★ 统一输出预算（2026-12-29）：
+              //   旧实现 `modelCfg.maxTokens || 8192` —— db.json 里 28 个模型全配 4096，
+              //   推理模型（MiniMax-M3/M4、DeepSeek-Flash…）一轮思考实测 1.4 万字（≈1 万 token），
+              //   4096 预算 100% 被思考吃光 → finish_reason=length + 正文为空 = 用户看到的「停止响应」。
+              //   现在走 resolveMaxTokens：推理模型下限抬到 16384，普通模型保持配置值。
+              max_tokens: resolveMaxTokens({ model: modelCfg, kind: 'main', hasTools: tools.length > 0 }),
               temperature: modelCfg.temperature || 0.7
             };
+
+            // ★ 思考控制（2026-12-29 实测标定）：
+            //   只放大 max_tokens 治不了本 —— 实测 max_tokens 2000→8000（×4）时
+            //   reasoning_tokens 1999→7999（×4.00 精确线性），预算必然被吃满。
+            //   reasoning_effort 四档实测零差异（被上游忽略），
+            //   唯一有效的是 thinking:{type:'disabled'}：M3 rt 2999→0、
+            //   finish_reason length→stop、耗时 27s→6.9s。
+            //   ⚠️ M4/M3.1-Flash 强制 adaptive，下发 disabled 会 400，
+            //   由 resolveThinkingControl 按模型能力决定，故不会误伤。
+            applyReasoningEffort(reqBody, { model: modelCfg, kind: 'main', hasTools: tools.length > 0 });
 
             if (tools.length > 0) {
               reqBody.tools = tools;
@@ -307,8 +513,21 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
             console.log(` API URL: ${apiUrl}`);
             console.log(` Messages: ${finalMessages.length}`);
             console.log(` Tools: ${tools.length > 0 ? tools.length : 'none'}`);
+            console.log(` Max Tokens: ${reqBody.max_tokens} [${describeBudget({ model: modelCfg, kind: 'main', hasTools: tools.length > 0 })}]`);
+            console.log(` Thinking: ${reqBody.thinking ? JSON.stringify(reqBody.thinking) : '(未下发)'}`);
+            console.log(` Round: ${toolRounds}/${roundCap} (全局 ${totalToolRounds}/${supervisor.maxTotalRounds})`);
             console.log('═'.repeat(60));
             console.log('');
+
+            // ★ 单次模型请求超时（2026-12-30）
+            // 协调器的时间预算只在**执行段边界**检查。若上游请求挂死
+            // （不返回也不报错），协调器永远拿不回控制权 → 界面无限静止。
+            // 这里用「AbortSignal.any」把「用户中止」和「请求超时」合并成
+            // 一个 signal：既能区分超时（走重试/切模型），也能保留用户中止语义。
+            const timeoutSignal = AbortSignal.timeout(modelRequestTimeoutMs);
+            const requestSignal = abortController.signal
+              ? AbortSignal.any([abortController.signal, timeoutSignal])
+              : timeoutSignal;
 
             const res = await fetch(apiUrl, {
               method: 'POST',
@@ -317,7 +536,7 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
                 'Authorization': `Bearer ${modelCfg.apiKey}`
               },
               body: JSON.stringify(reqBody),
-              signal: abortController.signal
+              signal: requestSignal
             });
 
             if (!res.ok) {
@@ -329,6 +548,30 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
             const choice = data.choices?.[0];
             const message = choice?.message || {};
             const toolCalls = extractToolCalls(choice);
+
+            // ★ Usage 采集（2026-12-30）：主协调器的 Token 预算依赖它。
+            //   ⚠️ reasoning_tokens 通常**已包含**在 completion_tokens 内，
+            //      累加 total 时不能重复加（否则统计翻倍）。
+            //   ⚠️ 此前 dev.log 里 usage 记录为 0 条 —— 诊断链路缺失，
+            //      导致无法判断上游真实消耗，也无法验证思考控制是否生效。
+            const rawUsage = data?.usage || {};
+            if (rawUsage && (rawUsage.prompt_tokens || rawUsage.completion_tokens)) {
+              supervisor.addUsage({
+                promptTokens: Number(rawUsage.prompt_tokens || 0),
+                completionTokens: Number(rawUsage.completion_tokens || 0),
+                reasoningTokens: Number(
+                  rawUsage.completion_tokens_details?.reasoning_tokens ||
+                  rawUsage.reasoning_tokens ||
+                  0
+                ),
+              });
+              console.log(
+                `[Usage] prompt=${supervisor.usageSnapshot.promptTokens} ` +
+                `completion=${supervisor.usageSnapshot.completionTokens} ` +
+                `reasoning=${supervisor.usageSnapshot.reasoningTokens} ` +
+                `total=${supervisor.usageSnapshot.totalTokens}`
+              );
+            }
 
             // 🛡️ 代理错误包装检测（Bug #24）：glue proxy 把上游错误（402 额度耗尽 /
             // 503 auth_unavailable / 429 限流）包成 HTTP 200 + 错误 JSON（无 choices）。
@@ -434,6 +677,39 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
                 finalMessages.push(...(compacted.messages as any[]));
               }
 
+              // ── 动态轮次预算判定（2026-12-30）──
+              // 旧实现只能「撞墙才知道停」，现在逐轮喂进展信号：
+              //   有新调用指纹（名称+参数）→ 放宽上限（任务确实需要更多轮）
+              //   连续 STALL_ROUNDS 轮指纹重复 → 提前收尾（不再白烧 token）
+              //   上下文逼近窗口 → 提前收尾（留出收尾总结的空间）
+              //
+              // ★ 必须传 signatures（参数级指纹）而不是只传 toolNames：
+              //   dev.log 实测 read_file x8 / shell_exec x21 这类**同名工具连续多轮**
+              //   是正常行为（连读 8 个不同文件）。只看工具名会把它们误判成打转，
+              //   提前收尾 → 任务被腰斩，比原来的 40 轮硬顶更糟。
+              const verdict = roundTracker.recordRound(
+                {
+                  toolNames: toolCalls.map((tc: any) => tc.function?.name || ''),
+                  signatures: toolCalls.map((tc: any) =>
+                    buildToolSignature(tc.function?.name || '', tc.function?.arguments)
+                  ),
+                },
+                compacted.tokensAfter
+              );
+              console.log(
+                `[Coord] 轮次判定 #${toolRounds}: ${verdict.note} | ` +
+                `上下文 ~${compacted.tokensAfter} tokens`
+              );
+              roundCap = verdict.nextCap;
+
+              if (!verdict.allow) {
+                roundStopReason = verdict.stopReason || 'cap';
+                shouldConclude = true;
+                console.warn(`[Coord] 动态预算提前收尾: ${verdict.note}`);
+                // 必须跳出内层轮次循环，进入下方「收尾总结」分支
+                break;
+              }
+
               continue;
             }
 
@@ -478,6 +754,48 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
                 // 连思考内容都没有 → 视为该模型失败，交给模型切换链
                 throw new Error(`模型返回空正文（finish_reason=${finishReason || 'unknown'}）`);
               }
+            } else if (finishReason === 'length') {
+              // ── R1：正文非空但被 max_tokens 砍断 ──
+              // dev.log 第 5632 行实证：
+              //   [DEBUG] finish_reason=length content=14628字 正文=58字 思考=14553字
+              // 旧实现只判「正文是否为空」，正文有 58 字就当成功直接落库，
+              // 用户看到的就是「话说一半突然停了」。
+              //
+              // 现在：正文非空 + finish_reason=length → 把半截正文当上下文回灌，
+              // 要求模型接着写完（不重头、不调工具）。
+              console.warn(
+                `[Model] ${modelCfg.name} 正文被截断（正文=${bodyContent.length}字, ` +
+                `思考=${thinkingSource.length}字, finish_reason=length），尝试续写剩余内容`
+              );
+
+              let continuation: string | null = null;
+              try {
+                continuation = await requestContinueTruncated(
+                  modelCfg, finalMessages, bodyContent, abortController.signal
+                );
+              } catch (contErr: any) {
+                // 用户中止必须向上抛，不能吞成「续写失败」
+                if (contErr?.name === 'AbortError' || /abort/i.test(contErr?.message || '')) throw contErr;
+                console.warn(`[Model] ${modelCfg.name} 截断续写异常: ${contErr.message}`);
+              }
+
+              if (continuation) {
+                // 落库保留原始 content（含思考块，前端 ThinkBlock 依赖它折叠展示）
+                // + 续写出的剩余正文
+                fullAssistantContent = `${rawContent}\n\n${continuation}`;
+                console.log(
+                  `[Model] ${modelCfg.name} 截断续写成功（补 ${continuation.length}字）`
+                );
+              } else {
+                // 续写失败 → 保留半截正文，但**明确告诉用户被截断了**，
+                // 而不是静默落库让用户以为模型说完了
+                fullAssistantContent =
+                  `${rawContent}\n\n` +
+                  `⚠️ 回复被输出长度限制截断（${modelCfg.name} max_tokens=` +
+                  `${resolveMaxTokens({ model: modelCfg, kind: 'main', hasTools: tools.length > 0 })}）。以上为已生成部分，` +
+                  `可发送「继续」让模型补完，或在模型配置里调大 Max Tokens。`;
+                console.warn(`[Model] ${modelCfg.name} 截断续写失败，已追加截断提示`);
+              }
             } else {
               // 有正文：保留原始 content（含思考块），前端 ThinkBlock 依赖它做折叠展示
               fullAssistantContent = rawContent;
@@ -489,20 +807,144 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
             break;
           }
 
-          // ── 工具轮次上限触发 ──
-          // 走到这里说明 toolRounds 打满本轮上限，模型一直在调工具、
-          // 没给出结论。切到下一个模型重跑一遍同样的活大概率还是打转
-          // （上下文里的东西它已经看过了），所以就地收尾：
-          // 不带 tools 再问一次，让它把已经查到的结果讲完。
-          if (toolRounds >= roundCap && !currentModelSuccess && !aborted) {
+          // ── 轮次预算耗尽 / 动态预算判定提前收尾 ──
+          // 走到这里有两种可能：
+          //   A. toolRounds 打满当前上限（工具轮次用尽）
+          //   B. roundTracker 判定打转或上下文将爆（shouldConclude）
+          //
+          // ★ 主协调器（2026-12-30）先在这里决策：
+          //   A + 最近有真实进展 → 自动续跑（SSE 保持连接），**不收尾**
+          //   其余情况 → 中断，并带上准确原因
+          // ★ 全局保险丝也要算进 budgetExhausted（2026-12-30 修复）：
+          //   内层 while 现在会因为 `totalToolRounds >= supervisor.maxTotalRounds` 退出，
+          //   但如果 budgetExhausted 只看 `toolRounds >= roundCap`，这种情况会
+          //   **绕过 supervisor.decide()** —— 既不会触发 total_cap 中断事件，
+          //   也不会走收尾总结，而是直接掉出外层 while 静默结束。
+          //   这正是「LLM 停止响应」最难排查的一种形态：无事件、无提示、无收尾。
+          const budgetExhausted =
+            (toolRounds >= roundCap ||
+              shouldConclude ||
+              totalToolRounds >= supervisor.maxTotalRounds) &&
+            !currentModelSuccess &&
+            !aborted;
+          if (budgetExhausted) {
+            // ★ 停止原因必须准确区分（2026-12-30 修复）：
+            //   优先级：打转 > 上下文 > 全局保险丝 > 段上限。
+            //   旧实现只看 `shouldConclude`，全局保险丝触发时会误报成 'cap'，
+            //   于是 supervisor.decide() 走「段上限 → 有进展则 continue」分支，
+            //   **保险丝被当成软边界又放行了一次** —— 这正是「全局 11/3」
+            //   保险丝被穿透的第二层原因。
+            const reachedGlobalCap = totalToolRounds >= supervisor.maxTotalRounds;
+            const stopReason: SupervisorReason = shouldConclude
+              ? (roundStopReason === 'stall' ? 'stall' : 'context')
+              : reachedGlobalCap
+                ? 'total_cap'
+                : 'cap';
+
+            const decision = supervisor.decide({
+              reason: stopReason,
+              segmentRounds: toolRounds,
+              totalRounds: totalToolRounds,
+              hasRecentProgress: roundTracker.hasRecentProgress,
+              aborted,
+            });
+
+            if (decision.action === 'continue') {
+              // ── 自动续跑（主协调器接管）──
+              // 只重置「当前执行段的轮次计数」，其余状态全部保留：
+              //   finalMessages / 工具结果 / totalToolRounds / 指纹历史 / 打转计数
+              // 模型接着上一段继续做，而不是从头再来。
+              toolRounds = 0;
+              roundCap = roundTracker.beginNextSegment(
+                supervisor.maxTotalRounds - totalToolRounds
+              );
+              const segment = supervisor.beginSegment();
+
+              console.log(
+                `[Supervisor] 自动续跑 → 第 ${segment} 段 | ` +
+                `全局 ${totalToolRounds}/${supervisor.maxTotalRounds} | ` +
+                `本段上限 ${roundCap} | 耗时 ${Math.round(decision.elapsedMs / 1000)}s | ` +
+                `usage total=${decision.usage.totalTokens}`
+              );
+
+              reply.raw.write(`data: ${JSON.stringify({
+                type: 'supervisor_status',
+                phase: 'auto_resume',
+                reason: decision.reason,
+                segment,
+                rounds: decision.totalRounds,
+                totalRounds: decision.totalRounds,
+                elapsedMs: decision.elapsedMs,
+                message: decision.message
+              })}\n\n`);
+
+              // 继续外层 while → 重新进入内层工具轮次循环
+              continue;
+            }
+
+            // ── 中断：带准确原因收尾 ──
+            shouldConclude = true;
+            roundStopReason = decision.reason;
+            const stopLabel = decision.reason === 'stall'
+              ? '检测到原地打转'
+              : decision.reason === 'context'
+                ? '上下文接近上限'
+                : decision.reason === 'total_cap'
+                  ? '达到全局安全上限'
+                  : decision.reason === 'time_budget'
+                    ? '达到最长执行时间'
+                    : decision.reason === 'token_budget'
+                      ? '达到资源使用上限'
+                      : '工具轮次达上限';
             console.warn(
-              `[Coord] 工具轮次达上限 (${toolRounds}/${roundCap})，请求模型收尾总结（不再调用工具）`
+              `[Supervisor] 中断 (${decision.reason}): ${decision.message} | ` +
+              `全局 ${totalToolRounds}/${supervisor.maxTotalRounds} | ` +
+              `自动续跑 ${decision.autoContinues}/${supervisor.maxAutoContinues}`
             );
+
+            // ★ 通知前端：任务被腰斩了（2026-12-30）
+            // 旧实现撞顶后直接静默收尾，用户拿到一份基于不完整上下文的总结，
+            // 完全无法察觉任务没做完 —— 这是「LLM 停止响应」主观感受的核心来源。
+            //
+            // ★ 按原因给出**可执行的下一步**（2026-12-30）：
+            //   旧文案一律是「可发送「继续」让模型接着做」，但对打转 / 上下文超限
+            //   / 资源超限这三类，「继续」大概率没用 —— 同样的上下文再来一遍
+            //   只会复现同样的问题，用户按了「继续」却发现又停了，信任直接崩掉。
+            //   现在按 reason 给出真正可执行的下一步。
+            const budgetStopNotice =
+              `⚠️ ${stopLabel}（${toolRounds}/${roundCap} 轮），任务未完成。` +
+              buildResumeAdvice(decision.reason, decision);
+            // ★ 统一走 supervisor_status 事件（phase='interrupted'）。
+            //   前端据此区分「自动续跑」与「协调器中断」，
+            //   避免把"任务仍在执行"误显示成"LLM 停止响应"。
+            reply.raw.write(`data: ${JSON.stringify({
+              type: 'supervisor_status',
+              phase: 'interrupted',
+              reason: decision.reason,
+              segment: supervisor.currentSegment,
+              rounds: toolRounds,
+              totalRounds: totalToolRounds,
+              elapsedMs: decision.elapsedMs,
+              message: decision.message
+            })}\n\n`);
+            // 兼容旧客户端：仍推送 budget_stop
+            reply.raw.write(`data: ${JSON.stringify({
+              type: 'budget_stop',
+              reason: decision.reason,
+              rounds: toolRounds,
+              cap: roundCap,
+              message: budgetStopNotice
+            })}\n\n`);
+
             const summary = await requestSummaryWithoutTools(
               modelCfg, finalMessages, abortController.signal
             );
             if (summary) {
-              fullAssistantContent = summary;
+              // ⚠️ 腰斩提示必须**拼进正文**而不是只走 SSE 事件：
+              // 前端 onDone 会用 DB 全量覆盖 messages（chat-hooks.initData），
+              // notifications 这类临时字段会被整片抹掉 → 刷新后提示消失，
+              // 用户又回到「不知道任务被腰斩」的状态。
+              fullAssistantContent = `${summary}\n\n---\n\n${budgetStopNotice}`;
               success = true;
               currentModelSuccess = true;
               pickedModelCfg = modelCfg;
@@ -510,8 +952,9 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
             }
             // 收尾也失败 → 明确告诉用户发生了什么，而不是静默 [DONE]
             fullAssistantContent =
-              `⚠️ 工具调用轮次已达上限 (${roundCap})，模型未能给出最终结论。` +
-              `已完成的工具调用结果保留在上面的对话记录中，可直接查看。`;
+              `⚠️ ${stopLabel} (${toolRounds}/${roundCap})，模型未能给出最终结论。` +
+              `已完成的工具调用结果保留在上面的对话记录中，可直接查看。` +
+              buildResumeAdvice(decision.reason, decision);
             success = true;
             currentModelSuccess = true;
             pickedModelCfg = modelCfg;
@@ -522,11 +965,33 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
           // 旧实现把 AbortError 当成「模型故障」→ 每个模型重试 3 次、每次还 sleep 指数退避，
           // 于是「停止」按钮要等十几秒才真正停下来；
           // 实测日志里 136 条 [Model Fail] 有 107 条是 aborted，15 条 [SSE Error Final] 有 12 条是 aborted。
-          if (err?.name === 'AbortError' || /abort/i.test(err?.message || '')) {
+          //
+          // ★ 必须区分「用户中止」与「单请求超时」（2026-12-30）：
+          //   两者都是 AbortError，但语义完全相反：
+          //     用户中止   → 立刻停止，不重试（用户已经明确表达停止意图）
+          //     请求超时   → 这是**故障**，应重试或切换模型（上游可能只是慢）
+          //   误判的后果：上游偶发变慢 → 被当成用户主动停止 → 任务直接静默结束，
+          //   用户既看不到原因，也拿不到结果 —— 正是「LLM 停止响应」的形态之一。
+          const isUserAbort = abortController.signal?.aborted === true;
+          const isAbortLike = err?.name === 'AbortError' || /abort/i.test(err?.message || '');
+          if (isAbortLike && isUserAbort) {
             console.log(`[Model] ${modelCfg.name} 被用户中止，跳过重试并退出模型链`);
             lastError = err.message;
             aborted = true;
             break;
+          }
+
+          if (isAbortLike) {
+            // 请求级超时（上游没在 modelRequestTimeoutMs 内返回）
+            const timeoutErr = new Error(
+              `模型请求超时（${Math.round(modelRequestTimeoutMs / 1000)}s 内未返回）`
+            );
+            (timeoutErr as any).name = 'ModelRequestTimeoutError';
+            (timeoutErr as any).cause = err;
+            console.warn(
+              `[Model] ${modelCfg.name} 请求超时（${Math.round(modelRequestTimeoutMs / 1000)}s），按故障处理`
+            );
+            err = timeoutErr;
           }
 
           modelRetryCount++;
@@ -556,6 +1021,29 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
             );
           }
 
+          // ══════════════════════════════════════════════════════════
+          // ★ 错误分类：决定「重试」还是「直接切模型」（2026-12-30）
+          // 配额/鉴权/限流类错误重试 100% 同样失败，旧实现却一律
+          // 重试 3 次 + 指数退避（2s/4s/8s）→ 单请求白等 14s × 3 模型 = 42s。
+          // 用户在这段时间里看到的就是「LLM 停止响应」。
+          // ══════════════════════════════════════════════════════════
+          const classification = classifyModelError(err);
+          if (classification.category === 'quota' || classification.category === 'auth') {
+            console.warn(
+              `[Model] ${modelCfg.name} ${classification.category} → 不重试，直接切换模型: ${classification.detail}`
+            );
+            reply.raw.write(`data: ${JSON.stringify({
+              type: 'rate_limit',
+              model: modelCfg.name,
+              message: `⚠️ ${classification.userMessage}`
+            })}\n\n`);
+            // 关键：不执行退避等待，直接进入下一个模型。
+            // 用 break 而不是 continue —— continue 会重新进入本模型的 while 重试循环
+            // （modelRetryCount 已 +1 但仍 < MAX_RETRIES）→ 等于又发一次必然失败的请求。
+            lastError = err.message;
+            break;
+          }
+
           // --- 429 错误专门处理 ---
           const rateLimitInfo = parseApiError(err);
           if (rateLimitInfo?.isRateLimited) {
@@ -569,14 +1057,16 @@ async function runChatLLMStream(chatId: string, reply: any): Promise<void> {
               message: `⚠️ 模型 ${modelCfg.name} 触发限流，正在切换备用模型...`
             })}\n\n`);
 
-            const waitTime = rateLimitInfo.retryAfter
-              ? rateLimitInfo.retryAfter * 1000
-              : calculateBackoff(modelRetryCount);
-
-            if (modelRetryCount < MAX_RETRIES) {
-              console.log(`[Model] Waiting ${waitTime / 1000}s before retry...`);
-              await new Promise(resolve => setTimeout(resolve, Math.min(waitTime, 30000)));
-            }
+            // ★ 限流也不原地重试（2026-12-30）：
+            //   旧实现在此 wait retryAfter（默认 60s，最多 3 次 = 180s）才切模型，
+            //   期间界面完全静止 → 主观感受就是「LLM 停止响应」。
+            //   模型已被标记为冷却中，再重试同一模型必然同样 429。
+            //   现在：立即切到下一个可用模型（冷却检查会在 for 循环里跳过它）。
+            console.warn(
+              `[Model] ${modelCfg.name} 处于限流冷却 → 不原地重试，立即切换模型`
+            );
+            lastError = err.message;
+            break;
           } else {
             if (modelRetryCount < MAX_RETRIES) {
               const backoff = calculateBackoff(modelRetryCount);

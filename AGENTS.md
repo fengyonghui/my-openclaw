@@ -66,3 +66,8 @@ For Windows, prefer one of these patterns:
    cd /d "d:\workspace\my-openclaw"
    findstr /n "pattern" "src\file.ts"
    ```
+
+## 需求清单
+
+- [x] 修改 evaluateResultQuality 函数添加 MOCK_ 检测正则
+

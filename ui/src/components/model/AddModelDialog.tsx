@@ -35,7 +35,7 @@ export const EMPTY_FORM: AddModelForm = {
   apiKey: '',
   modelId: '',
   temperature: 0.7,
-  maxTokens: 4096,
+  maxTokens: 8192,
   contextWindow: 0,
 };
 
@@ -294,7 +294,7 @@ export function AddModelDialog({
             </div>
             <FormField
               label="Max Tokens"
-              placeholder="4096"
+              placeholder="8192"
               value={String(form.maxTokens)}
               onChange={v => updateField('maxTokens', parseInt(v) || 0)}
               error={validation.maxTokens}

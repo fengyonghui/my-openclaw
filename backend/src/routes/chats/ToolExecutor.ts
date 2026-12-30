@@ -20,11 +20,12 @@ import { toWSLPath, toWindowsPath, getProjectWorkspacePath } from '../../service
 import { extractToolCalls } from './ModelRequestor.js';
 import { sanitizeToolName } from '../../services/ToolDefinitions.js';
 import { buildToolList, buildToolListForAgent } from '../../services/ToolDefinitions.js';
+import { resolveMaxTokens, applyReasoningEffort } from '../../services/OutputBudget.js';
 
 /**
  * 安全地将工具结果序列化为 JSON 字符串
  * 逻辑：多层降级策略确保结果总是可以被 LLM 处理
- * 
+ *
  * 策略 1: 直接 stringify + parse 验证
  * 策略 2: 剥离控制字符后重试
  * 策略 3: 移除函数和 undefined 值后重试
@@ -329,8 +330,8 @@ function normalizeExecError(
         break;
       }
     }
-    
-    const suggestion = suggestedCmd 
+
+    const suggestion = suggestedCmd
       ? `命令 "${firstWord}" 在 Windows 上不存在。请使用: ${suggestedCmd}`
       : '该命令在 Windows 上不可用。请使用 PowerShell 等效命令。';
 
@@ -773,11 +774,11 @@ function handleJsonParseError(rawArgs: string, parseError: Error): ToolResult {
   } catch (retryError: any) {
     // 所有修复都失败，返回结构化错误（隐藏原始内容以保护日志）
     console.error(`[JSON Parse] ❌ All ${fixAttempts} fix attempt(s) failed`);
-    
+
     // 提取错误位置信息
     const posMatch = parseError.message.match(/position\s+(\d+)/);
     const errorPos = posMatch ? parseInt(posMatch[1]) : 0;
-    
+
     return {
       error: 'JSON 参数被截断，无法执行工具调用。',
       suggestion: '请分步骤操作：1. 先用 read_file 读取目标文件；2. 用 edit_file 分小块替换（每次替换 20-50 行）；3. 不要一次性生成超大 oldText/newText。'
@@ -2540,6 +2541,11 @@ function evaluateResultQuality(finalContent: string, task: string): { ok: boolea
   if (!finalContent || finalContent.trim().length === 0) {
     return { ok: false, reason: 'empty result' };
   }
+  // 检查是否包含模拟输出前缀（MOCK_ 或 mock-round），这些不是有效任务回复
+  const mockPattern = /MOCK_[A-Z0-9_\-]+/i;
+  if (mockPattern.test(finalContent)) {
+    return { ok: false, reason: 'contains mock output (MOCK_XXX) - not a valid task result' };
+  }
   // 太短（< 30 chars 可能只是 "已完成" 之类的敷衍）
   // 中文内容较短也正常，放宽阈值
   if (finalContent.trim().length < 30) {
@@ -2656,9 +2662,11 @@ async function runMemberAgentLoop(
         model: tryModel.modelId,
         messages: sanitizeMessages(messages),
         stream: false,
-        max_tokens: tryModel.maxTokens || 16384,
+        max_tokens: resolveMaxTokens({ model: tryModel, kind: 'main', hasTools: memberTools.length > 0 }),
         temperature: tryModel.temperature || 0.7
       };
+      // ★ 思考预算独立约束（2026-12-30）：只对推理模型下发 reasoning_effort
+      applyReasoningEffort(reqBody, { model: tryModel, kind: 'main', hasTools: memberTools.length > 0 });
       if (memberTools.length > 0) {
         reqBody.tools = memberTools;
         reqBody.tool_choice = 'auto';
@@ -2929,10 +2937,13 @@ async function requestForcedSummary(
       model: tryModel.modelId,
       messages: sanitizeMessages(summaryMessages),
       stream: false,
-      max_tokens: tryModel.maxTokens || 4096,  // 总结不需要太多 token
+      max_tokens: resolveMaxTokens({ model: tryModel, kind: 'summary' }),  // 统一预算（推理模型下限 16384）
       temperature: 0.3  // 略低温度，让模型更"听话"地给总结而非继续编工具调用
       // 不传 tools / tool_choice —— LLM 物理上无法调工具
     };
+    // ★ 思考预算独立约束（2026-12-30）：强制总结必须压到 low，
+    //   否则推理模型会再次把 16384 预算全烧在思考上（实测正文恒为 0）。
+    applyReasoningEffort(reqBody, { model: tryModel, kind: 'summary' });
 
     console.log(`[MemberLoop] [forced-summary] Trying model: ${tryModel.name} (${tryModel.modelId}), msgs=${summaryMessages.length}, tools=0`);
     try {

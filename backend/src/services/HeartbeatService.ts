@@ -1,4 +1,5 @@
 import { DbService } from './DbService.js';
+import { resolveMaxTokens } from './OutputBudget.js';
 import { EventEmitter } from 'events';
 import { exec } from 'child_process';
 import { promisify } from 'util';
@@ -108,7 +109,7 @@ function parseSimpleCron(cronExpr: string, now: Date): Date | null {
   if (parts.length < 5) return null;
 
   const [minute] = parts;
-  
+
   if (minute.startsWith('*/')) {
     const step = parseInt(minute.substring(2));
     if (isNaN(step) || step < 1) return null;
@@ -124,37 +125,37 @@ function parseSimpleCron(cronExpr: string, now: Date): Date | null {
     }
     return next;
   }
-  
+
   return null;
 }
 
 // 计算下一次执行时间
 function getNextRunTime(config: HeartbeatConfig): string {
   const now = new Date();
-  
+
   if (config.intervalMinutes && config.intervalMinutes > 0) {
     const next = new Date(now.getTime() + config.intervalMinutes * 60 * 1000);
     return next.toISOString();
   }
-  
+
   if (config.cronExpression) {
     // 尝试简化解析
     const simple = parseSimpleCron(config.cronExpression, now);
     if (simple) {
       return simple.toISOString();
     }
-    
+
     // 尝试完整 cron 解析
     const parsed = parseCron(config.cronExpression);
     if (parsed) {
       return parsed.nextRun.toISOString();
     }
-    
+
     // 默认：每 30 分钟
     const next = new Date(now.getTime() + 30 * 60 * 1000);
     return next.toISOString();
   }
-  
+
   // 默认：每 30 分钟
   const next = new Date(now.getTime() + 30 * 60 * 1000);
   return next.toISOString();
@@ -164,9 +165,9 @@ function getNextRunTime(config: HeartbeatConfig): string {
 async function convertPath(workspacePath: string): Promise<string> {
   const os = await import('os');
   const isWindows = os.platform() === 'win32';
-  
+
   let converted = workspacePath;
-  
+
   if (isWindows) {
     if (/^\/mnt\/[a-z]\//i.test(converted)) {
       const match = converted.match(/^\/mnt\/([a-z])\/(.+)$/i);
@@ -185,17 +186,17 @@ async function convertPath(workspacePath: string): Promise<string> {
       converted = converted.replace(/\\/g, '/');
     }
   }
-  
+
   return converted;
 }
 
 // 加载 MEMORY.md
 async function loadMemoryFile(workspacePath: string): Promise<string> {
   const fsPromises = fs.promises;
-  
+
   let memoryPath = await convertPath(workspacePath);
   memoryPath = path.join(memoryPath, 'MEMORY.md');
-  
+
   try {
     if (fs.existsSync(memoryPath)) {
       return await fsPromises.readFile(memoryPath, 'utf-8');
@@ -203,17 +204,17 @@ async function loadMemoryFile(workspacePath: string): Promise<string> {
   } catch (e) {
     console.log(`[Heartbeat] Could not load MEMORY.md: ${(e as Error).message}`);
   }
-  
+
   return '';
 }
 
 // 加载 HEARTBEAT.md
 async function loadHeartbeatFile(workspacePath: string): Promise<string> {
   const fsPromises = fs.promises;
-  
+
   let hbPath = await convertPath(workspacePath);
   hbPath = path.join(hbPath, 'HEARTBEAT.md');
-  
+
   try {
     if (fs.existsSync(hbPath)) {
       return await fsPromises.readFile(hbPath, 'utf-8');
@@ -221,14 +222,14 @@ async function loadHeartbeatFile(workspacePath: string): Promise<string> {
   } catch (e) {
     console.log(`[Heartbeat] Could not load HEARTBEAT.md: ${(e as Error).message}`);
   }
-  
+
   return '';
 }
 
 // 执行心跳
 async function executeHeartbeat(config: HeartbeatConfig): Promise<HeartbeatResult> {
   const startTime = Date.now();
-  
+
   try {
     // 1. 获取项目信息
     const project = await DbService.getProject(config.projectId);
@@ -241,12 +242,12 @@ async function executeHeartbeat(config: HeartbeatConfig): Promise<HeartbeatResul
         duration: Date.now() - startTime
       };
     }
-    
+
     // 2. 获取协调 Agent
     const coordinatorAgentId = project.coordinatorAgentId || project.defaultAgentId || '1';
     const allModels = await DbService.getModels();
     const defaultModel = allModels[0];
-    
+
     if (!defaultModel) {
       return {
         success: false,
@@ -256,19 +257,19 @@ async function executeHeartbeat(config: HeartbeatConfig): Promise<HeartbeatResul
         duration: Date.now() - startTime
       };
     }
-    
+
     // 3. 构建系统消息
     const memoryContent = await loadMemoryFile(project.workspace);
     const heartbeatContent = await loadHeartbeatFile(project.workspace);
-    
+
     // 4. 构建 prompt
     let userPrompt = config.prompt;
-    
+
     // 如果 HEARTBEAT.md 存在，追加到 prompt
     if (heartbeatContent) {
       userPrompt = `请严格遵循 HEARTBEAT.md 中的指示执行心跳检查：\n\n${heartbeatContent}\n\n---\n\n你的心跳任务：\n${config.prompt}`;
     }
-    
+
     const systemMessage = {
       role: 'system',
       content: `You are an AI assistant performing a heartbeat check for project: **${project.name}**\n` +
@@ -286,15 +287,15 @@ async function executeHeartbeat(config: HeartbeatConfig): Promise<HeartbeatResul
         `- DO NOT make any changes unless explicitly instructed\n` +
         `- Focus on READ-ONLY operations: check files, read logs, review status`
     };
-    
+
     const messages = [
       systemMessage,
       { role: 'user', content: userPrompt }
     ];
-    
+
     // 5. 调用模型
     const apiUrl = `${defaultModel.baseUrl.replace(/\/+$/, '')}/chat/completions`;
-    
+
     const response = await fetch(apiUrl, {
       method: 'POST',
       headers: {
@@ -305,10 +306,13 @@ async function executeHeartbeat(config: HeartbeatConfig): Promise<HeartbeatResul
         model: defaultModel.modelId,
         messages,
         temperature: 0.7,
-        max_tokens: 500  // 心跳只返回简短响应
+        // ★ 统一输出预算（2026-12-29）：心跳是短输出场景，走 kind='short'。
+        //   推理模型即使只回一句话也要先吐思考块，固定 500 会被思考吃光 →
+        //   finish_reason=length + 正文为空。resolveMaxTokens 会给推理模型抬到 4096。
+        max_tokens: resolveMaxTokens({ model: defaultModel, kind: 'short' })
       })
     });
-    
+
     if (!response.ok) {
       const errText = await response.text();
       return {
@@ -319,13 +323,13 @@ async function executeHeartbeat(config: HeartbeatConfig): Promise<HeartbeatResul
         duration: Date.now() - startTime
       };
     }
-    
+
     const data: any = await response.json();
     const output = data.choices?.[0]?.message?.content || '';
-    
+
     // 6. 判断是否需要通知用户
     const needsAttention = output.trim() !== 'HEARTBEAT_OK' && output.trim() !== '';
-    
+
     // 7. 发送通知（如果需要）
     if (needsAttention) {
       // 发送事件通知（前端可以订阅）
@@ -336,11 +340,11 @@ async function executeHeartbeat(config: HeartbeatConfig): Promise<HeartbeatResul
         message: output,
         timestamp: new Date().toISOString()
       });
-      
+
       // 如果项目有配置的通知方式，可以在这里扩展
       console.log(`[Heartbeat Alert] ${config.name}: ${output.slice(0, 100)}`);
     }
-    
+
     return {
       success: true,
       message: needsAttention ? '发现需要关注的事项' : '检查完成，无异常',
@@ -348,7 +352,7 @@ async function executeHeartbeat(config: HeartbeatConfig): Promise<HeartbeatResul
       executedAt: new Date().toISOString(),
       duration: Date.now() - startTime
     };
-    
+
   } catch (error: any) {
     return {
       success: false,
@@ -363,11 +367,11 @@ async function executeHeartbeat(config: HeartbeatConfig): Promise<HeartbeatResul
 // 保存执行结果到历史记录
 async function saveToHistory(config: HeartbeatConfig, result: HeartbeatResult) {
   const db = await DbService.load();
-  
+
   if (!db.heartbeatHistory) {
     db.heartbeatHistory = [];
   }
-  
+
   // 添加历史记录
   db.heartbeatHistory.unshift({
     id: `hb_history_${Date.now()}`,
@@ -380,45 +384,45 @@ async function saveToHistory(config: HeartbeatConfig, result: HeartbeatResult) {
     executedAt: result.executedAt,
     duration: result.duration
   });
-  
+
   // 只保留最近 500 条历史
   if (db.heartbeatHistory.length > 500) {
     db.heartbeatHistory = db.heartbeatHistory.slice(0, 500);
   }
-  
+
   await DbService.save();
 }
 
 export class HeartbeatService extends EventEmitter {
-  
+
   // 启动某个项目的心跳调度
   static async startForProject(projectId: string) {
     // 清除现有调度
     this.stopForProject(projectId);
-    
+
     // 获取项目的所有心跳配置
     const heartbeats = await DbService.getProjectHeartbeats(projectId);
     const enabledHeartbeats = heartbeats.filter(h => h.enabled);
-    
+
     if (enabledHeartbeats.length === 0) {
       console.log(`[Heartbeat] No enabled heartbeats for project ${projectId}`);
       return;
     }
-    
+
     const job: RunningJob = {
       timer: null,
       running: true
     };
     runningJobs.set(projectId, job);
-    
+
     console.log(`[Heartbeat] Starting ${enabledHeartbeats.length} heartbeat(s) for project ${projectId}`);
-    
+
     // 为每个心跳设置调度
     for (const config of enabledHeartbeats) {
       scheduleHeartbeat(projectId, config);
     }
   }
-  
+
   // 停止某个项目的所有心跳
   static stopForProject(projectId: string) {
     const job = runningJobs.get(projectId);
@@ -429,7 +433,7 @@ export class HeartbeatService extends EventEmitter {
     runningJobs.delete(projectId);
     console.log(`[Heartbeat] Stopped heartbeats for project ${projectId}`);
   }
-  
+
   // 停止所有心跳
   static stopAll() {
     for (const projectId of runningJobs.keys()) {
@@ -437,12 +441,12 @@ export class HeartbeatService extends EventEmitter {
     }
     console.log(`[Heartbeat] All heartbeats stopped`);
   }
-  
+
   // 手动触发一次心跳
   static async triggerHeartbeat(heartbeatId: string): Promise<HeartbeatResult> {
     const db = await DbService.load();
     const heartbeat = db.heartbeats?.find((h: any) => h.id === heartbeatId);
-    
+
     if (!heartbeat) {
       return {
         success: false,
@@ -451,17 +455,17 @@ export class HeartbeatService extends EventEmitter {
         executedAt: new Date().toISOString()
       };
     }
-    
+
     console.log(`[Heartbeat] Manual trigger: ${heartbeat.name}`);
-    
+
     const result = await executeHeartbeat(heartbeat);
-    
+
     // 保存到历史
     await saveToHistory(heartbeat, result);
-    
+
     return result;
   }
-  
+
   // 获取心跳运行状态
   static getStatus(projectId: string) {
     const job = runningJobs.get(projectId);
@@ -472,7 +476,7 @@ export class HeartbeatService extends EventEmitter {
       lastResult: job?.lastResult
     };
   }
-  
+
   // 获取所有运行中的心跳状态
   static getAllStatus() {
     const statuses: Record<string, any> = {};
@@ -486,17 +490,17 @@ export class HeartbeatService extends EventEmitter {
     }
     return statuses;
   }
-  
+
   // 为某个心跳重新调度（配置更新后调用）
   static async reschedule(heartbeatId: string) {
     const db = await DbService.load();
     const heartbeat = db.heartbeats?.find((h: any) => h.id === heartbeatId);
-    
+
     if (!heartbeat) return;
-    
+
     // 停止项目的所有心跳
     this.stopForProject(heartbeat.projectId);
-    
+
     // 如果启用，重新调度
     if (heartbeat.enabled) {
       await this.startForProject(heartbeat.projectId);
@@ -508,40 +512,40 @@ export class HeartbeatService extends EventEmitter {
 function scheduleHeartbeat(projectId: string, config: HeartbeatConfig) {
   const job = runningJobs.get(projectId);
   if (!job) return;
-  
+
   // 计算延迟（毫秒）
   let delayMs: number;
-  
+
   if (config.intervalMinutes && config.intervalMinutes > 0) {
     delayMs = config.intervalMinutes * 60 * 1000;
   } else {
     // 默认 30 分钟
     delayMs = 30 * 60 * 1000;
   }
-  
+
   // 设置下一次执行时间
   const nextRun = new Date(Date.now() + delayMs);
   job.nextRun = nextRun.toISOString();
-  
+
   console.log(`[Heartbeat] Scheduled "${config.name}" for ${nextRun.toLocaleString('zh-CN')} (every ${config.intervalMinutes || 30}min)`);
-  
+
   // 设置定时器
   job.timer = setTimeout(async () => {
     if (!job.running) return;
-    
+
     console.log(`[Heartbeat] Executing: ${config.name}`);
-    
+
     const result = await executeHeartbeat(config);
     job.lastRun = new Date().toISOString();
     job.lastResult = result;
-    
+
     // 保存历史
     await saveToHistory(config, result);
-    
+
     // 计算下一次执行
     const nextDelay = (config.intervalMinutes || 30) * 60 * 1000;
     job.nextRun = new Date(Date.now() + nextDelay).toISOString();
-    
+
     // 继续调度下一次
     if (job.running) {
       scheduleHeartbeat(projectId, config);
@@ -555,10 +559,10 @@ export { eventEmitter };
 // 在服务启动时自动恢复所有项目的心跳调度
 export async function restoreHeartbeats() {
   console.log(`[Heartbeat] Restoring heartbeat schedules...`);
-  
+
   const db = await DbService.load();
   const heartbeats = db.heartbeats || [];
-  
+
   // 按项目分组
   const projectHeartbeats = new Map<string, HeartbeatConfig[]>();
   for (const hb of heartbeats) {
@@ -569,19 +573,19 @@ export async function restoreHeartbeats() {
       projectHeartbeats.get(hb.projectId)!.push(hb);
     }
   }
-  
+
   // 为每个有启用心跳的项目启动调度
   for (const [projectId, configs] of projectHeartbeats.entries()) {
     console.log(`[Heartbeat] Restoring ${configs.length} heartbeat(s) for project ${projectId}`);
-    
+
     const job: RunningJob = { running: true, timer: null };
-    
+
     for (const config of configs) {
       scheduleHeartbeat(projectId, config);
     }
-    
+
     runningJobs.set(projectId, job);
   }
-  
+
   console.log(`[Heartbeat] Restored ${projectHeartbeats.size} project(s) with active heartbeats`);
 }

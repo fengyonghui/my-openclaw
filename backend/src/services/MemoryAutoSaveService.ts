@@ -1,13 +1,14 @@
 /**
  * MemoryAutoSaveService - 双层记忆自动保存服务
- * 
+ *
  * 方案 D: 会话层 + 项目层双层记忆
- * 
+ *
  * 会话层: chat.json 的 sessionMemory 字段（每个对话独有）
  * 项目层: MEMORY.md（项目所有对话共享，自动注入系统提示词）
  */
 
 import { featureFlags } from './FeatureFlags.js';
+import { resolveMaxTokens } from './OutputBudget.js';
 import { DbService } from './DbService.js';
 import { ProjectDataService } from './ProjectDataService.js';
 import { ProjectChatService } from './ProjectChatService.js';
@@ -93,7 +94,9 @@ ${messagesText}
         model: 'mx27',
         messages: [{ role: 'user', content: prompt }],
         temperature: 0.3,
-        max_tokens: 600,
+        // ★ 统一输出预算（2026-12-29）：短输出场景走 kind='short'。
+        //   推理模型固定 600 会被思考块吃光 → finish_reason=length + JSON 解析失败。
+        max_tokens: resolveMaxTokens({ kind: 'short', modelId: 'mx27' }),
       }),
       signal: controller.signal,
     });
@@ -313,7 +316,7 @@ export function appendPointToProjectMemory(
     const alreadyHasToday = existing.includes(`## ${today}`);
 
     let newLine = `- [${point.category}] ${point.content}（来源: ${point.source}）`;
-    
+
     // ========== 摘要去重（规范化比对） ==========
     const existingLines = existing.split('\n');
     const existingNorms = new Set<string>();

@@ -34,7 +34,7 @@ interface AddModelForm {
 
 const EMPTY_FORM: AddModelForm = {
   name: '', provider: '', baseUrl: '', apiKey: '', modelId: '',
-  temperature: 0.7, maxTokens: 4096,
+  temperature: 0.7, maxTokens: 8192,
 };
 
 const PROVIDER_PRESETS: Record<string, { baseUrl: string; label: string; gradient: string; icon: string }> = {
@@ -150,7 +150,7 @@ export function ModelsPage() {
   return (
     <div className="relative min-h-screen w-full overflow-hidden pb-20">
       <div className="absolute inset-0 bg-gradient-to-br from-slate-50 via-white to-violet-50/40" />
-      <div className="absolute inset-0 opacity-[0.015]" 
+      <div className="absolute inset-0 opacity-[0.015]"
         style={{ backgroundImage: 'radial-gradient(circle at 2px 2px, #4c1d95 1px, transparent 0)', backgroundSize: '32px 32px' }} />
       <div className="absolute top-0 right-0 w-[500px] h-[500px] rounded-full bg-gradient-to-br from-violet-100/50 to-purple-100/30 blur-3xl transform translate-x-1/3 -translate-y-1/3" />
       <div className="absolute bottom-20 left-0 w-[400px] h-[400px] rounded-full bg-gradient-to-tr from-fuchsia-100/40 to-pink-100/20 blur-3xl transform -translate-x-1/2" />
@@ -169,26 +169,26 @@ export function ModelsPage() {
                 配置 LLM 连接参数：支持 OpenAI、Anthropic、DeepSeek 等主流模型服务商
               </p>
             </div>
-            
+
             {/* 同步结果提示 */}
             {syncResult && (
               <div className={`flex items-center gap-3 px-4 py-3 rounded-xl border ${
-                syncResult.success 
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700' 
+                syncResult.success
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                   : 'bg-rose-50 border-rose-200 text-rose-700'
               }`}>
                 {syncResult.success ? <Check className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
                 <span className="text-sm font-semibold">{syncResult.message}</span>
               </div>
             )}
-            
+
             <div className="flex flex-wrap gap-4 items-center">
               {/* 搜索框 */}
               <div className="relative group">
                 <div className="absolute -inset-0.5 bg-gradient-to-r from-violet-500 to-purple-500 rounded-2xl opacity-0 group-focus-within:opacity-100 transition duration-300" />
                 <div className="relative flex items-center bg-white rounded-2xl border border-slate-200/80 shadow-sm">
                   <Search className="w-4 h-4 text-slate-400 ml-4" />
-                  <input placeholder="搜索模型..." 
+                  <input placeholder="搜索模型..."
                     className="w-56 px-4 py-3 bg-transparent text-sm font-medium text-slate-700 outline-none placeholder:text-slate-400"
                     value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
                   {searchQuery && (
@@ -198,19 +198,19 @@ export function ModelsPage() {
                   )}
                 </div>
               </div>
-              
+
               {/* 模型数量 */}
               <div className="inline-flex items-center gap-3 px-5 py-2.5 rounded-2xl bg-white border border-slate-200/60 shadow-sm">
                 <div className="w-2 h-2 rounded-full bg-violet-500" />
                 <span className="text-sm font-semibold text-slate-700">{models.length} 个模型</span>
               </div>
-              
+
               {/* Provider 数量 */}
               <div className="inline-flex items-center gap-3 px-5 py-2.5 rounded-2xl bg-white border border-slate-200/60 shadow-sm">
                 <div className="w-2 h-2 rounded-full bg-purple-500" />
                 <span className="text-sm font-semibold text-slate-700">{grouped.size} 个 Provider</span>
               </div>
-              
+
               {/* 批量导入 */}
               <button onClick={() => setShowBatchDialog(true)}
                 className="group relative inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-gradient-to-r from-violet-500 to-purple-500 text-white font-bold text-sm shadow-lg shadow-violet-500/25 hover:shadow-xl hover:shadow-violet-500/30 transition-all duration-300 hover:-translate-y-0.5 active:translate-y-0">
@@ -226,7 +226,7 @@ export function ModelsPage() {
                 {syncing ? <Loader2 className="w-4 h-4 relative animate-spin" /> : <Sparkles className="w-4 h-4 relative" />}
                 <span className="relative">{syncing ? '同步中...' : '同步模型'}</span>
               </button>
-              
+
               {/* 添加模型 */}
               <button onClick={() => setShowDialog(true)}
                 className="group relative inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-gradient-to-r from-fuchsia-500 to-pink-500 text-white font-bold text-sm shadow-lg shadow-fuchsia-500/25 hover:shadow-xl hover:shadow-fuchsia-500/30 transition-all duration-300 hover:-translate-y-0.5 active:translate-y-0">
@@ -279,11 +279,11 @@ export function ModelsPage() {
                     </div>
                     {isCollapsed ? <ChevronRight className="w-5 h-5 text-slate-400" /> : <ChevronUp className="w-5 h-5 text-slate-400" />}
                   </button>
-                  
+
                   {!isCollapsed && (
                     <div className="divide-y divide-slate-100">
                       {items.map((model, idx) => (
-                        <div key={model.id} 
+                        <div key={model.id}
                           className="flex items-center justify-between px-6 py-5 hover:bg-gradient-to-r hover:from-violet-50/30 hover:to-purple-50/20 transition-all group">
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-3 mb-2">
@@ -298,7 +298,7 @@ export function ModelsPage() {
                                 <span className="font-mono">{model.baseUrl}</span>
                               </span>
                               <span className="shrink-0 px-2 py-1 rounded-md bg-slate-100 font-mono">T={typeof model.temperature === 'number' ? model.temperature.toFixed(1) : '0.7'}</span>
-                              <span className="shrink-0 px-2 py-1 rounded-md bg-slate-100 font-mono">Max={typeof model.maxTokens === 'number' ? model.maxTokens.toLocaleString() : '4096'}</span>
+                              <span className="shrink-0 px-2 py-1 rounded-md bg-slate-100 font-mono">Max={typeof model.maxTokens === 'number' ? model.maxTokens.toLocaleString() : '8192'}</span>
                             </div>
                           </div>
                           <button onClick={() => handleDelete(model.id)} disabled={deletingId === model.id}
@@ -382,7 +382,7 @@ function BatchImportDialog({ onClose, onSuccess }: { onClose: () => void; onSucc
           id: `remote-${Date.now()}-${Math.random().toString(36).slice(2)}`,
           name: m.id || m.name, provider: inferProvider(baseUrl),
           baseUrl: baseUrl.trim().replace(/\/$/, ''), apiKey: apiKey.trim(),
-          modelId: m.id, temperature: 0.7, maxTokens: 4096,
+          modelId: m.id, temperature: 0.7, maxTokens: 8192,
         }))),
       });
       if (!res.ok) throw new Error('导入失败');
@@ -763,7 +763,7 @@ function AddModelDialog({ onClose, onSuccess }: { onClose: () => void; onSuccess
               </div>
               {validation.temperature && <p className="text-xs text-rose-500 font-bold">{validation.temperature}</p>}
             </div>
-            <FormField label="Max Tokens" placeholder="4096" value={String(form.maxTokens)}
+            <FormField label="Max Tokens" placeholder="8192" value={String(form.maxTokens)}
               onChange={v => updateField('maxTokens', parseInt(v) || 0)} error={validation.maxTokens} type="number" />
           </div>
 

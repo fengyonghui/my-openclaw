@@ -1,12 +1,12 @@
 /**
  * ContextManager - 上下文管理服务
- * 
+ *
  * 负责管理对话上下文，避免超出模型的上下文窗口限制
- * 
+ *
  * 两种机制：
  * 1. Session Pruning（会话修剪）：在每次 API 调用前清理旧的工具结果
  * 2. Compaction（压缩）：当消息太长时，将旧消息压缩成摘要
- * 
+ *
  * 优化版本：
  * - generateSummary 区分文本和工具结果，工具结果简洁化
  * - 支持 LLM 摘要（compactContext 传入模型配置时启用）
@@ -15,12 +15,13 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { resolveMaxTokens } from './OutputBudget.js';
+import { getModelContextWindow, DEFAULT_CONTEXT_WINDOW } from './ContextWindow.js';
 
 // ============================================================
 // 常量
 // ============================================================
 
-const DEFAULT_CONTEXT_WINDOW = 128_000;
 const DEFAULT_KEEP_LAST_ASSISTANTS = 5;
 
 // ============================================================
@@ -165,7 +166,7 @@ export function pruneContext(messages: Message[], config: ContextConfig = {}): M
 
 /**
  * Compaction - 压缩旧消息
- * 
+ *
  * 支持两种摘要模式：
  * 1. 规则摘要（默认）：快速，适合所有模型
  * 2. LLM 摘要（传入 modelCfg 时）：质量更高
@@ -225,7 +226,7 @@ export async function compactContext(
 
 /**
  * 生成智能对话摘要
- * 
+ *
  * 改进：
  * - 区分纯文本回复和工具调用结果
  * - 工具结果用简洁格式：工具名(参数) → 结果摘要
@@ -353,7 +354,7 @@ ${summaryContext}
             content: summaryPrompt,
           }
         ],
-        max_tokens: 500,
+        max_tokens: resolveMaxTokens({ model: modelCfg, kind: 'short' }),
         temperature: 0.3,
       }),
     });
@@ -427,46 +428,9 @@ export interface ContextWindowConfig {
 /**
  * 根据模型配置获取上下文窗口大小
  *
- * 优先级：
- *   1. 模型配置里的 contextWindow（真实值，模型管理页可填）
- *   2. maxTokens * 4（粗略估算，仅作兜底）
- *   3. 默认 128000
- *
- * 为什么不能只靠估算（2026-12-25）：
- *   `maxTokens * 4` 是**输出预算**的 4 倍，跟真实上下文窗口没有必然关系。
- *   实测 MiniMax-M2.5-highspeed 的真实上限 ≈ 196608 prompt tokens，
- *   而配置里 maxTokens=4096 → 估算成 16384，比真实值小 12 倍。
- *   后果有两头：
- *     - 估大了 → 预算给太多，请求打满上游窗口被拒（context window exceeds limit）
- *     - 估小了 → 白白浪费本可用的上下文，工具结果被过早截断
- *   所以真实值必须能配（见模型管理页 Context Window 字段）。
- *
- * 未配置时的兜底（2026-12-25 修正）：
- *   以前是 `maxTokens * 4`。maxTokens 是**输出**预算（这里普遍配 4096），
- *   于是兜底出 16384 这种窗口 —— 比 MiniMax 实测真实值（196608 / 385000+）
- *   小一个数量级，也低于本系统里任何一个现役模型的真实窗口。
- *
- *   危害不是「浪费上下文」这么简单：工具循环里 compactRunningContext
- *   会**照着这个假窗口去裁**，实测把预算压到 6380 tokens，
- *   于是每一轮工具结果都被强制砍到 400 字 —— 模型等于失忆，
- *   表现为「agent 反复读同一个文件、任务永远推不动」。
- *
- *   所以兜底改成 DEFAULT_CONTEXT_WINDOW(128000)：一个不会小到自废武功、
- *   又不至于大到必然被拒的中间值。真被打回时 chats.ts 有
- *   「识别 context window 报错 → 砍半上下文再重试」的路径兜底，
- *   比一上来就把工具结果压成 400 字安全得多。
- *
- *   ⚠️ 128000 是**兜底值不是实测值**——本次只实测了
- *      MiniMax-M2.5-highspeed(≈196608) 和 MiniMax-M3(≈385000)，
- *      其余模型（DeepSeek-Flash 等）因 Token Plan 额度耗尽未能实测。
- *      能用真实值的模型请直接在模型配置里填 contextWindow。
+ * 实现已迁移到 ContextWindow.ts（2026-12-29），
+ * 原因：OutputBudget（输出预算）也需要同一个判定，
+ * 两边互相 import 会形成 ESM 循环依赖。
+ * 这里保留 re-export，兼容既有 import 路径。
  */
-export function getModelContextWindow(modelCfg?: ContextWindowConfig): number {
-  if (!modelCfg) return DEFAULT_CONTEXT_WINDOW;
-  // 模型明确配置了 contextWindow
-  if (modelCfg.contextWindow && modelCfg.contextWindow > 0) {
-    return modelCfg.contextWindow;
-  }
-  // 未配置 → 保守下限 128K（不再用 maxTokens*4 反推）
-  return Math.max(DEFAULT_CONTEXT_WINDOW, 8192);
-}
+export { getModelContextWindow, DEFAULT_CONTEXT_WINDOW } from './ContextWindow.js';

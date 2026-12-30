@@ -1,6 +1,6 @@
 /**
  * 流式响应服务 - 真正的 SSE 流式处理
- * 
+ *
  * 功能：
  * 1. 支持 stream: true 的流式模型调用
  * 2. 正确处理 SSE 数据流
@@ -8,6 +8,7 @@
  */
 
 import { Transform } from 'stream';
+import { resolveMaxTokens, applyReasoningEffort } from './OutputBudget.js';
 
 // ============================================
 // 类型定义
@@ -22,6 +23,8 @@ export interface StreamOptions {
   maxTokens?: number;
   temperature?: number;
   abortSignal?: AbortSignal;
+  /** 模型配置（用于统一输出预算解析） */
+  model?: any;
 }
 
 export interface StreamCallbacks {
@@ -68,7 +71,7 @@ export async function parseSSEStream(
       for (const line of lines) {
         if (line.startsWith('data: ')) {
           const data = line.slice(6).trim();
-          
+
           if (data === '[DONE]') {
             // 流结束
             const finalToolCalls = Array.from(toolCalls.values());
@@ -79,19 +82,19 @@ export async function parseSSEStream(
           try {
             const parsed = JSON.parse(data);
             const delta = parsed.choices?.[0]?.delta;
-            
+
             if (delta) {
               // 处理内容增量
               if (delta.content) {
                 fullContent += delta.content;
                 callbacks.onChunk(delta.content);
               }
-              
+
               // 处理工具调用增量
               if (delta.tool_calls) {
                 for (const tc of delta.tool_calls) {
                   const index = tc.index;
-                  
+
                   if (!toolCalls.has(index)) {
                     toolCalls.set(index, {
                       id: tc.id || '',
@@ -102,7 +105,7 @@ export async function parseSSEStream(
                       }
                     });
                   }
-                  
+
                   const existing = toolCalls.get(index)!;
                   if (tc.function?.name) {
                     existing.function.name = tc.function.name;
@@ -110,7 +113,7 @@ export async function parseSSEStream(
                   if (tc.function?.arguments) {
                     existing.function.arguments += tc.function.arguments;
                   }
-                  
+
                   if (callbacks.onToolCall) {
                     callbacks.onToolCall(existing);
                   }
@@ -124,7 +127,7 @@ export async function parseSSEStream(
         }
       }
     }
-    
+
     // 处理剩余缓冲区
     if (buffer.startsWith('data: ')) {
       const data = buffer.slice(6).trim();
@@ -139,7 +142,7 @@ export async function parseSSEStream(
         } catch {}
       }
     }
-    
+
     callbacks.onComplete(fullContent, Array.from(toolCalls.values()));
   } catch (err) {
     callbacks.onError(err as Error);
@@ -163,18 +166,29 @@ export async function streamModelRequest(
     modelId,
     messages,
     tools,
-    maxTokens = 8192,
+    maxTokens,
     temperature = 0.7,
     abortSignal
   } = options;
+
+  // ★ 统一输出预算（2026-12-29）：未显式指定时按模型实时解析
+  const effectiveMaxTokens = maxTokens ?? resolveMaxTokens({
+    model: options.model,
+    modelId,
+    kind: 'main',
+    hasTools: (tools?.length || 0) > 0,
+  });
 
   const reqBody: any = {
     model: modelId,
     messages,
     stream: true,
-    max_tokens: maxTokens,
+    max_tokens: effectiveMaxTokens,
     temperature
   };
+
+  // ★ 思考预算独立约束（2026-12-30）：只对推理模型下发 reasoning_effort
+  applyReasoningEffort(reqBody, { model: options.model, modelId, kind: 'main', hasTools: (tools?.length || 0) > 0 });
 
   if (tools && tools.length > 0) {
     reqBody.tools = tools;
@@ -227,18 +241,29 @@ export async function nonStreamModelRequest(
     modelId,
     messages,
     tools,
-    maxTokens = 8192,
+    maxTokens,
     temperature = 0.7,
     abortSignal
   } = options;
+
+  // ★ 统一输出预算（2026-12-29）
+  const effectiveMaxTokens = maxTokens ?? resolveMaxTokens({
+    model: options.model,
+    modelId,
+    kind: 'main',
+    hasTools: (tools?.length || 0) > 0,
+  });
 
   const reqBody: any = {
     model: modelId,
     messages,
     stream: false,
-    max_tokens: maxTokens,
+    max_tokens: effectiveMaxTokens,
     temperature
   };
+
+  // ★ 思考预算独立约束（2026-12-30）：只对推理模型下发 reasoning_effort
+  applyReasoningEffort(reqBody, { model: options.model, modelId, kind: 'main', hasTools: (tools?.length || 0) > 0 });
 
   if (tools && tools.length > 0) {
     reqBody.tools = tools;

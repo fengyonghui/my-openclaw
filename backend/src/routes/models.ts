@@ -3,6 +3,7 @@ import { DbService } from '../services/DbService.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_MAX_TOKENS } from '../services/OutputBudget.js';
 
 // __dirname 等价：相对源文件定位，不依赖 process.cwd()
 // （进程可能从任何目录启动 — 用 cwd 会读到错误文件导致数据丢失）
@@ -71,7 +72,7 @@ export async function ModelRoutes(fastify: FastifyInstance) {
         const status = response.status;
         const errorText = await response.text();
         console.error(`[Proxy] 远程服务报错 (${status}): ${errorText}`);
-        
+
         let tip = '请检查 API Key 是否正确，或 Base URL 是否需要补全 /v1 (例如: https://api.openai.com/v1)';
         if (status === 404) tip = '接口不存在，请检查 Base URL (例如: 是否遗漏了 /v1)';
         if (status === 401) tip = 'API Key 无效或已过期';
@@ -86,7 +87,7 @@ export async function ModelRoutes(fastify: FastifyInstance) {
 
       const data: any = await response.json();
       const models = data.data || data;
-      
+
       if (!Array.isArray(models)) {
         return reply.status(500).send({ error: '远程服务返回的数据格式不符合模型列表规范' });
       }
@@ -160,7 +161,7 @@ export async function ModelRoutes(fastify: FastifyInstance) {
 
       const data: any = await response.json();
       const remoteModels = data.data || data;
-      
+
       if (!Array.isArray(remoteModels)) {
         return reply.status(500).send({ error: '远程服务返回的数据格式不符合模型列表规范' });
       }
@@ -191,7 +192,7 @@ export async function ModelRoutes(fastify: FastifyInstance) {
           apiKey: targetApiKey,
           provider: targetProvider,
           temperature: existing?.temperature ?? 0.7,
-          maxTokens: existing?.maxTokens ?? 4096,
+          maxTokens: existing?.maxTokens ?? DEFAULT_MAX_TOKENS,
           description: m.description || `Via ${targetProvider} proxy: ${modelId}`
         };
       });

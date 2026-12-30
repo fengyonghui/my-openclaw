@@ -1,11 +1,12 @@
 /**
  * 流式聊天处理模块
- * 
+ *
  * 集成到 chats.ts 的主要聊天流程
  * 支持 stream: true 的真正流式响应
  */
 
 import { streamModelRequest, PartialToolCall } from './StreamingService.js';
+import { resolveMaxTokens, applyReasoningEffort } from './OutputBudget.js';
 
 /**
  * 安全解析工具调用参数，处理 LLM 生成的截断 JSON。
@@ -59,7 +60,7 @@ export interface ModelConfig {
 
 /**
  * 处理流式聊天请求
- * 
+ *
  * @param apiUrl API URL
  * @param modelCfg 模型配置
  * @param messages 消息列表
@@ -105,9 +106,10 @@ export async function processStreamingChat(
           modelId: modelCfg.modelId,
           messages: finalMessages,
           tools: tools.length > 0 ? tools : undefined,
-          maxTokens: modelCfg.maxTokens || 8192,
+          maxTokens: resolveMaxTokens({ model: modelCfg, kind: 'main', hasTools: tools.length > 0 }),
           temperature: modelCfg.temperature || 0.7,
-          abortSignal: abortController.signal
+          abortSignal: abortController.signal,
+          model: modelCfg
         },
         {
           // 处理内容块 - 实时发送到前端
@@ -265,9 +267,17 @@ export async function processNonStreamingChat(
       model: modelCfg.modelId,
       messages: finalMessages,
       stream: false,
-      max_tokens: modelCfg.maxTokens || 8192,
+      // ★ 统一输出预算（2026-12-29）：
+      //   旧实现 `modelCfg.maxTokens || 8192` —— db.json 里 28 个模型全配 4096，
+      //   推理模型（MiniMax-M3/M4、DeepSeek-Flash…）一轮思考实测 1.4 万字（≈1 万 token），
+      //   4096 预算 100% 被思考吃光 → finish_reason=length + 正文为空 = 用户看到的「停止响应」。
+      //   现在走 resolveMaxTokens：推理模型下限 16384，普通模型保持配置值。
+      max_tokens: resolveMaxTokens({ model: modelCfg, kind: 'main', hasTools: tools.length > 0 }),
       temperature: modelCfg.temperature || 0.7
     };
+
+    // ★ 思考预算独立约束（2026-12-30）：只对推理模型下发 reasoning_effort
+    applyReasoningEffort(reqBody, { model: modelCfg, kind: 'main', hasTools: tools.length > 0 });
 
     if (tools.length > 0) {
       reqBody.tools = tools;
@@ -386,7 +396,7 @@ export async function handleChatRequest(
   executeToolCall: (project: any, toolCall: any, agents: any[], skills: any[], reply: any) => Promise<any>,
   extractToolCalls: (choice: any) => any[]
 ): Promise<{ success: boolean; content: string; toolCallsExecuted: number }> {
-  
+
   // 根据配置选择模式
   if (USE_STREAMING) {
     console.log('[Chat] Using STREAMING mode');
